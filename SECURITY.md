@@ -4,22 +4,24 @@ Live page: https://secrets.agentkepler.tech/security · security.txt: https://se
 
 ## Threat model in one table
 
-| Who | End-to-end mode | Standard mode |
-|---|---|---|
-| This service (server, operator) | Ciphertext only | Can read secrets while stored |
-| Qatom (payment rail) | Ciphertext only | Secret passes through the purchase call |
-| Cloudflare (TLS, tunnel) | Ciphertext only | Can read secrets in transit |
-| The buyer's AI provider | Sees whatever the agent saw (with the in-chat app: ciphertext only) | Same |
-| Recipient | Once | Once |
+| Who | End-to-end mode | Sealed mode (default for plain text) | Standard mode (opt-out) |
+|---|---|---|---|
+| This service (server, operator) | Ciphertext only | Sees the secret during the call; stored copy cannot be read without the link or handle | Can read secrets while stored |
+| Qatom (payment rail) | Ciphertext only | Secret passes through the purchase call | Same |
+| Cloudflare (TLS, tunnel) | Ciphertext only | Can read secrets in transit | Same |
+| The buyer's AI provider | Sees whatever the agent saw (with the in-chat app: ciphertext only) | Same | Same |
+| Recipient | Once | Once | Once |
+
+Sealed is the default since December 2026: a plain-text `payload` is encrypted on arrival and only ciphertext is stored. Standard mode is reached only by sending `mode: "standard"` or a passphrase. Sealed is **not** end-to-end, because the secret arrives in plain text; it protects the stored copy, not the call.
 
 End-to-end mode is the upgrade over the open-source secrets core this service is built on: with that core alone, the server encrypts with a key it holds. Here the buyer keeps the key, and the key never reaches any server.
 
 ## Storage and deletion
 
 - **End-to-end links:** ciphertext in Valkey. Deleted atomically on first reveal (GETDEL), on burn, or on expiry (1 to 168 hours).
-- **End-to-end requests:** the sender's browser encrypts. The gateway also seals the ciphertext with AES-256-GCM under its own key. Deleted on retrieval or expiry.
-- **Standard links:** the open-source secrets core (pinned version, see `deploy/docker-compose.yml`), encrypted at rest with a server-held key. Deleted on first view or expiry.
-- **Standard requests:** sealed by the gateway with AES-256-GCM under a server-held key. Deleted on retrieval or expiry.
+- **Sealed links (default):** the gateway encrypts the plain-text payload in the sse-e2e-v1 format with a fresh 32-byte key, stores the ciphertext like an end-to-end link, and returns the key only after `#` in `share_url`. The key is not stored or logged. Deleted on first reveal, burn or expiry.
+- **Requests (all, from December 2026):** each request has an X25519 key pair whose private key is derived (HKDF-SHA256) from the `request_handle`; only the handle's hash and the public key are stored. A submission (secret and note, already ciphertext if the sender's browser encrypted it) is sealed to the public key (ephemeral X25519, HKDF-SHA256, AES-256-GCM). Retrieve re-derives the private key from the handle the caller presents, so the stored copy cannot be opened by the server alone. Requests opened before this change keep the old server-held key until they expire. Deleted on retrieval or expiry.
+- **Standard links (opt-out):** the open-source secrets core (pinned version, see `deploy/docker-compose.yml`), encrypted at rest with a server-held key. Deleted on first view or expiry.
 - **Logs:** the gateway logs the tool name and Qatom's transaction id only. It never logs payloads, keys, handles or links.
 
 ## Exposure

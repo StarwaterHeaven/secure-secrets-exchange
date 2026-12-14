@@ -1,7 +1,8 @@
 // Secure Secrets Exchange - Qatom gateway
 // Sits in front of the open-source secrets core (MIT, (c) 2012-ongoing delano, contributors).
 // Paid tools (create, request) answer only Qatom's fulfilment call; retrieve and sending are free
-// and need no Qatom account. Inbound payloads are stored encrypted, returned once, then deleted.
+// and need no Qatom account. Plain-text secrets are encrypted on arrival by default (key only in the link or
+// derived from the requester's handle, never stored); `mode: "standard"` opts out. Returned once, then deleted.
 import http from 'node:http';
 import crypto from 'node:crypto';
 
@@ -18,6 +19,7 @@ const ENC_KEY = crypto.createHash('sha256').update(env.GATEWAY_KEY || '').digest
 const PRICE = { create: '0.100', request: '0.100', retrieve: '0.000' };
 const ITEM_IDS = { create: env.ITEM_ID_CREATE || '', request: env.ITEM_ID_REQUEST || '', retrieve: env.ITEM_ID_RETRIEVE || '', feedback: env.ITEM_ID_FEEDBACK || '' };
 const MAX_PAYLOAD = 10000;
+const MODES = ['sealed', 'standard']; // end-to-end is detected from the payload prefix, not chosen
 const TTL_MIN = 1, TTL_MAX = 168, TTL_DEFAULT = 168;
 const NAME = 'Secure Secrets Exchange';
 const CORE_VERSION = env.CORE_VERSION || 'v0.26.14';
@@ -125,6 +127,30 @@ const rand = (n) => crypto.randomBytes(n).toString('base64url');
 function same(a, b) { const x = Buffer.from(a), y = Buffer.from(b); return x.length === y.length && crypto.timingSafeEqual(x, y); }
 function seal(text) { const iv = crypto.randomBytes(12); const c = crypto.createCipheriv('aes-256-gcm', ENC_KEY, iv); const ct = Buffer.concat([c.update(text, 'utf8'), c.final()]); return Buffer.concat([iv, c.getAuthTag(), ct]).toString('base64'); }
 function open(b64) { const b = Buffer.from(b64, 'base64'); const d = crypto.createDecipheriv('aes-256-gcm', ENC_KEY, b.subarray(0, 12)); d.setAuthTag(b.subarray(12, 28)); return Buffer.concat([d.update(b.subarray(28)), d.final()]).toString('utf8'); }
+// Request inbox sealing (v2): each request gets an X25519 key pair whose private half is derived from the
+// request_handle. Only the hash of the handle is stored, so a submitted secret, sealed to the public half,
+// can be opened only by whoever presents the handle at retrieve time; the server cannot open it alone.
+const X25519_PKCS8 = Buffer.from('302e020100300506032b656e04220420', 'hex');
+function inboxPrivate(handle) {
+  const seed = Buffer.from(crypto.hkdfSync('sha256', Buffer.from(handle, 'utf8'), Buffer.alloc(0), 'sse-inbox-v2', 32));
+  return crypto.createPrivateKey({ key: Buffer.concat([X25519_PKCS8, seed]), format: 'der', type: 'pkcs8' });
+}
+const inboxPublicB64 = (handle) => crypto.createPublicKey(inboxPrivate(handle)).export({ type: 'spki', format: 'der' }).toString('base64');
+function inboxKey(shared, epk) { return Buffer.from(crypto.hkdfSync('sha256', shared, epk, 'sse-inbox-v2-aes', 32)); }
+function inboxSeal(text, pubB64) {
+  const eph = crypto.generateKeyPairSync('x25519');
+  const epk = eph.publicKey.export({ type: 'spki', format: 'der' });
+  const k = inboxKey(crypto.diffieHellman({ privateKey: eph.privateKey, publicKey: crypto.createPublicKey({ key: Buffer.from(pubB64, 'base64'), format: 'der', type: 'spki' }) }), epk);
+  const iv = crypto.randomBytes(12), c = crypto.createCipheriv('aes-256-gcm', k, iv);
+  const ct = Buffer.concat([c.update(text, 'utf8'), c.final()]);
+  return Buffer.concat([Buffer.from([epk.length]), epk, iv, c.getAuthTag(), ct]).toString('base64');
+}
+function inboxOpen(b64, handle) {
+  const b = Buffer.from(b64, 'base64'), n = b[0], epk = b.subarray(1, 1 + n), rest = b.subarray(1 + n);
+  const k = inboxKey(crypto.diffieHellman({ privateKey: inboxPrivate(handle), publicKey: crypto.createPublicKey({ key: epk, format: 'der', type: 'spki' }) }), epk);
+  const d = crypto.createDecipheriv('aes-256-gcm', k, rest.subarray(0, 12)); d.setAuthTag(rest.subarray(12, 28));
+  return Buffer.concat([d.update(rest.subarray(28)), d.final()]).toString('utf8');
+}
 const nowIso = () => new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
 const isoIn = (sec) => new Date(Date.now() + sec * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z');
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -185,12 +211,22 @@ function paidOk(req) { return FULFIL && same(req.headers['authorization'] || '',
 async function toolCreate(req, res, url) {
   const item = 'create';
   const p = await inputs(req, url);
-  const extra = onlyKeys(p, ['payload', 'ttl_hours', 'passphrase']);
-  if (extra.length) return err(res, 400, item, 'unknown_parameter', `Unknown input: ${extra.join(', ')}.`, 'Send only payload, ttl_hours and passphrase.', { accepts: ['payload', 'ttl_hours', 'passphrase'] });
+  const extra = onlyKeys(p, ['payload', 'ttl_hours', 'passphrase', 'mode']);
+  if (extra.length) return err(res, 400, item, 'unknown_parameter', `Unknown input: ${extra.join(', ')}.`, 'Send only payload, ttl_hours, passphrase and mode.', { accepts: ['payload', 'ttl_hours', 'passphrase', 'mode'] });
   const payload = typeof p.payload === 'string' ? p.payload : '';
   if (!payload.trim()) return err(res, 400, item, 'payload_required', 'payload is required: the secret text to share.', 'Call again with payload.');
-  if (isE2E(payload)) return createE2E(res, p, payload);
+  const mode = p.mode === undefined || p.mode === null || p.mode === '' ? null : String(p.mode);
+  if (mode !== null && !MODES.includes(mode)) return err(res, 400, item, 'bad_value', `mode must be one of: ${MODES.join(', ')}.`, 'Leave mode out to encrypt by default; send "standard" only to opt out.', { accepts: [{ input: 'mode', values: MODES }] });
+  if (isE2E(payload)) {
+    if (mode === 'standard') return err(res, 400, item, 'bad_value', 'mode "standard" cannot be used with an end-to-end ciphertext.', 'Leave mode out.');
+    return createE2E(res, p, payload);
+  }
   if (payload.length > MAX_PAYLOAD) return err(res, 413, item, 'payload_too_large', `payload is ${payload.length} characters; the limit is ${MAX_PAYLOAD}.`, 'Send a shorter secret, or split it.');
+  const hasPass = typeof p.passphrase === 'string' && p.passphrase.length > 0;
+  // Default: encrypt on arrival with a one-time key that is returned in the link and never stored.
+  // Opting out of that default takes mode "standard", or a passphrase (a standard-mode feature).
+  if (mode === 'sealed' && hasPass) return err(res, 400, item, 'bad_value', 'passphrase works only in mode "standard"; the default mode protects the secret with the key in the link.', 'Drop passphrase, or send mode "standard".');
+  if (mode !== 'standard' && !hasPass) return createSealed(res, p, payload);
   const ttl = ttlFrom(p.ttl_hours);
   if (ttl.bad) return err(res, 400, item, 'bad_value', `ttl_hours must be a whole number from ${TTL_MIN} to ${TTL_MAX}.`, `Use ${TTL_MIN}-${TTL_MAX}, or leave it out for ${TTL_DEFAULT}.`, { accepts: [{ input: 'ttl_hours', unit: 'hours', range: [TTL_MIN, TTL_MAX] }] });
   const pass = typeof p.passphrase === 'string' && p.passphrase.length ? p.passphrase : null;
@@ -209,12 +245,13 @@ async function toolCreate(req, res, url) {
     inputs: { payload: `[${payload.length} characters, not echoed]`, ...(p.ttl_hours !== undefined ? { ttl_hours: ttl.value } : {}), ...(pass ? { passphrase: '[set, not echoed]' } : {}) },
     defaulted_inputs: ttl.defaulted ? { ttl_hours: { value: TTL_DEFAULT, source: 'default' } } : {},
     result: {
+      mode: 'standard', mode_source: mode === 'standard' ? 'requested' : 'passphrase',
       share_url: `${PUBLIC_ORIGIN}/secret/${sec.identifier}`,
       receipt_url: rec?.identifier ? `${PUBLIC_ORIGIN}/receipt/${rec.identifier}` : null,
       burns_on_view: true, has_passphrase: Boolean(pass), expires_at: expires,
       recipient_needs: 'Only a web browser. No account, no payment.',
     },
-    summary: `One-time link ready: it shows the secret once, then deletes it, or expires at ${expires}.`,
+    summary: `One-time link ready (standard mode, opted out of default encryption): it shows the secret once, then deletes it, or expires at ${expires}. In standard mode the operator could read the secret while it is stored.`,
     next_steps: [{ action: 'Send share_url to the recipient. If you set a passphrase, give it to them another way.' }, { action: 'Open receipt_url to see whether it was viewed, or to burn it early.' }],
     disclaimer: 'The link works once. Anyone holding it can view the secret, so send it only to the intended recipient.',
   });
@@ -231,7 +268,7 @@ async function toolRequest(req, res, url) {
   const handle = 'REQ-' + rand(24), senderToken = rand(24), sec = ttl.value * 3600, expires = isoIn(sec);
   const rec = { status: 'waiting', label, created_at: nowIso(), expires_at: expires, h: sha(handle) };
   await store.set(`sse:req:${sha(handle)}`, JSON.stringify(rec), sec);
-  await store.set(`sse:in:${sha(senderToken)}`, JSON.stringify({ h: sha(handle), label, expires_at: expires }), sec);
+  await store.set(`sse:in:${sha(senderToken)}`, JSON.stringify({ h: sha(handle), label, expires_at: expires, pk: inboxPublicB64(handle) }), sec);
   send(res, 200, {
     ok: true, item: 'secure-secret-request', answer_type: 'action', as_of: nowIso(),
     inputs: { ...(p.ttl_hours !== undefined ? { ttl_hours: ttl.value } : {}), ...(label ? { label } : {}) },
@@ -267,7 +304,10 @@ async function toolRetrieve(req, res, url) {
   if (!taken) return send(res, 200, { ok: false, ...base, result: { status: 'already_retrieved' }, error: { code: 'already_retrieved', message: 'This secret was already retrieved.', next_step: 'Create a new request if you need it again.' } });
   const t = JSON.parse(taken);
   let payload;
-  try { payload = open(t.ct); } catch { return err(res, 500, item, 'internal_error', 'The stored secret could not be decrypted.', 'Create a new request.'); }
+  try {
+    if (t.v === 2) { const o = JSON.parse(inboxOpen(t.box, handle)); payload = o.secret; t.note = o.note; }
+    else payload = open(t.ct);
+  } catch { return err(res, 500, item, 'internal_error', 'The stored secret could not be decrypted.', 'Create a new request.'); }
   send(res, 200, { ok: true, ...base, result: { status: 'delivered', payload, note: t.note || null, label: t.label || null, received_at: t.received_at, e2e: isE2E(payload), ...(isE2E(payload) ? { decrypt_with: 'the key you appended to request_url after #; format in llms.txt (sse-e2e-v1)' } : {}) }, summary: isE2E(payload) ? 'Encrypted secret delivered. Decrypt it with your key; the server never had the key. It has now been deleted from the server.' : 'Secret delivered. It has now been deleted from the server; store it safely.', disclaimer: 'This was a one-time retrieval. The secret no longer exists on Secure Secrets Exchange.' });
 }
 
@@ -303,7 +343,11 @@ async function senderPage(req, res, token) {
   const reqKey = `sse:req:${meta.h}`;
   const left = await store.ttl(reqKey);
   if (left <= 0) return send(res, 410, page('Link expired', '<h1>This request has expired</h1><p>Ask the requester for a new link.</p>'), 'text/html; charset=utf-8');
-  await store.set(reqKey, JSON.stringify({ status: 'delivered', ct: seal(secret), note: typeof p.note === 'string' ? p.note.slice(0, isE2E(p.note) ? 400 : 200) : '', label: meta.label, received_at: nowIso() }), left);
+  const note = typeof p.note === 'string' ? p.note.slice(0, isE2E(p.note) ? 400 : 200) : '';
+  const sealed = meta.pk
+    ? { v: 2, box: inboxSeal(JSON.stringify({ secret, note }), meta.pk) } // only the handle opens it
+    : { ct: seal(secret), note }; // requests opened before v2 (server-held key)
+  await store.set(reqKey, JSON.stringify({ status: 'delivered', ...sealed, label: meta.label, received_at: nowIso() }), left);
   send(res, 200, page('Sent', '<div class="ok"><h1>Sent securely</h1><p>The requester can now collect it, once. You can close this page.</p></div>'), 'text/html; charset=utf-8');
 }
 
@@ -329,12 +373,12 @@ function status(res) {
     result: {
       up: true,
       tools: {
-        create: { price_usd_tdn: PRICE.create, inputs: { payload: `string, required: the secret (standard, up to ${MAX_PAYLOAD} characters) or an end-to-end ciphertext starting "${E2E_PREFIX}" (up to ${E2E_MAX})`, ttl_hours: `integer ${TTL_MIN}-${TTL_MAX}, default ${TTL_DEFAULT}`, passphrase: 'string, optional, up to 128 characters, standard mode only' }, returns: 'share_url (one view, browser only), receipt_url, expires_at; in end-to-end mode share_url_base to which you append #key' },
+        create: { price_usd_tdn: PRICE.create, inputs: { payload: `string, required: the secret (up to ${MAX_PAYLOAD} characters) or an end-to-end ciphertext starting "${E2E_PREFIX}" (up to ${E2E_MAX})`, ttl_hours: `integer ${TTL_MIN}-${TTL_MAX}, default ${TTL_DEFAULT}`, mode: 'optional: leave out for the default (sealed); "standard" opts out', passphrase: 'string, optional, up to 128 characters, standard mode only (sending one opts out)' }, returns: 'share_url (one view, browser only, key after #), receipt_url, expires_at; in end-to-end mode share_url_base to which you append your #key' },
         request: { price_usd_tdn: PRICE.request, inputs: { ttl_hours: `integer ${TTL_MIN}-${TTL_MAX}, default ${TTL_DEFAULT}`, label: 'string, optional, shown to the sender, up to 80 characters' }, returns: 'request_url for the sender, request_handle for you, expires_at' },
         retrieve: { price_usd_tdn: PRICE.retrieve, inputs: { request_handle: 'string, required, REQ-...' }, returns: 'status waiting | delivered (payload once, then deleted)', direct_url: `${PUBLIC_ORIGIN}/api/retrieve` },
       },
       recipients_and_senders_need: 'A web browser only. No account, no payment.',
-      modes: { e2e: `recommended; format ${E2E_PREFIX}base64url(iv12 + AES-256-GCM ciphertext + tag16); key only in the link fragment`, standard: 'for agents that cannot run code; the operator can read secrets while stored' },
+      modes: { e2e: `recommended; you encrypt first, format ${E2E_PREFIX}base64url(iv12 + AES-256-GCM ciphertext + tag16); key only in the link fragment; this service, Qatom and Cloudflare see ciphertext only`, sealed: 'default for plain text; encrypted on arrival with a one-time key that is only in the link (create) or derived from your request_handle (request), never stored; the secret is in plain text during the call itself', standard: 'opt out with mode "standard" (or a passphrase); the operator can read secrets while stored' },
       security: { page: `${PUBLIC_ORIGIN}/security`, security_txt: `${PUBLIC_ORIGIN}/.well-known/security.txt`, ...integrity() },
       read_me: `${PUBLIC_ORIGIN}/llms.txt`,
     },
@@ -355,7 +399,7 @@ From the Qatom master MCP (https://mcp.m.todaq.net): \`catalog_search\` for "Sec
 
 | Tool | Price (USD-TDN) | Inputs | Returns |
 |---|---|---|---|
-| Secure Secrets Exchange: create${ids('create')} | ${PRICE.create} | payload (required: the secret, or an end-to-end ciphertext), ttl_hours (1-168, default 168), passphrase (optional, standard mode only) | share_url (one view), receipt_url, expires_at; end-to-end: share_url_base + #key |
+| Secure Secrets Exchange: create${ids('create')} | ${PRICE.create} | payload (required: the secret, or an end-to-end ciphertext), ttl_hours (1-168, default 168), mode (optional: "standard" opts out of default encryption), passphrase (optional, standard mode only) | share_url (one view, key after #), receipt_url, expires_at; end-to-end: share_url_base + your #key |
 | Secure Secrets Exchange: request${ids('request')} | ${PRICE.request} | ttl_hours (1-168, default 168), label (optional, shown to the sender) | request_url (for the sender), request_handle (for you), expires_at |
 | Secure Secrets Exchange: retrieve${ids('retrieve')} | free | request_handle (required) | status waiting, or delivered with payload (once, then deleted) |
 | Secure Secrets Exchange: feedback${ids('feedback')} | free | message (required), from_email, subject_ref | a reference id |
@@ -364,10 +408,16 @@ Free check, no Qatom needed: ${PUBLIC_ORIGIN}/status
 
 ## Worked examples
 
-1. Send a secret: create with {"payload": "sk-live-...", "ttl_hours": 24}. Give share_url to the recipient. It opens once in any browser, then the secret is gone.
-2. Send with a passphrase: create with {"payload": "...", "passphrase": "blue-otter"}. Tell the recipient the passphrase another way.
+1. Send a secret: create with {"payload": "sk-live-...", "ttl_hours": 24}. It is encrypted on arrival by default (mode "sealed"): give the whole share_url, including the part after #, to the recipient. It opens once in any browser, then the secret is gone.
+2. Opt out (standard mode): create with {"payload": "...", "mode": "standard"}, optionally with "passphrase": "blue-otter" (a passphrase alone also selects standard mode). Tell the recipient the passphrase another way.
 3. Collect a secret: request with {"label": "Stripe test key for Acme"}. Send request_url to the person who has it. Then check for it at the direct URL below every 15 seconds or more: "waiting" until they press Send, then "delivered" with the payload, once.
 4. Poll at the direct URL, not through Qatom: POST ${PUBLIC_ORIGIN}/api/retrieve with {"request_handle": "REQ-..."}. It is free, needs no account and does not count against anyone's Qatom transactions. The free retrieve item does the same thing in one Qatom call; use it for a single check, not for polling.
+
+## Modes
+
+- End-to-end (recommended when you can run code): you encrypt before you buy. This service, Qatom and Cloudflare see ciphertext only. See below.
+- Sealed (the default for plain text): the secret reaches Qatom and this service in plain text during the call, is encrypted at once with a one-time key, and only ciphertext is stored. For create, the key is put after # in share_url and is not stored. For requests, the stored copy is sealed to a key derived from your request_handle, which the server does not keep. Nobody can read the stored copy without the link or the handle.
+- Standard (opt out): mode "standard", or a passphrase. Stored under a server-held key, so the operator could read it while stored.
 
 ## End-to-end mode (recommended when you can run code)
 
@@ -395,7 +445,7 @@ Collect a secret end-to-end:
 
 Node 20 or later (built-in WebCrypto): key = crypto.getRandomValues(new Uint8Array(32)); iv = crypto.getRandomValues(new Uint8Array(12)); ct = new Uint8Array(await crypto.subtle.encrypt({name: "AES-GCM", iv}, await crypto.subtle.importKey("raw", key, "AES-GCM", false, ["encrypt"]), new TextEncoder().encode(secret))); payload = "${E2E_PREFIX}" + Buffer.concat([iv, ct]).toString("base64url"); link fragment = Buffer.from(key).toString("base64url").
 
-If you cannot run code and the human's app shows MCP Apps, use the in-chat app below: still end-to-end. Otherwise use standard mode (send the secret as payload). It works the same way for the recipient, but the operator could read it while it is stored.
+If you cannot run code and the human's app shows MCP Apps, use the in-chat app below: still end-to-end. Otherwise send the secret as payload and it is sealed by default (see Modes): it works the same way for the recipient, and the stored copy cannot be read without the link.
 
 ## Security
 
@@ -408,6 +458,7 @@ If you cannot run code and the human's app shows MCP Apps, use the in-chat app b
 
 Every answer has ok, item, answer_type, as_of, inputs (secrets are never echoed), result, summary and next_steps. Errors carry error.code, a plain message and a next step:
 - payload_required (400), payload_too_large (413), bad_value (400, with the accepted range), unknown_parameter (400)
+- mode: bad_value (400) for an unknown mode, a passphrase with mode "sealed", or mode "standard" with an end-to-end ciphertext
 - end-to-end: bad_value (400) for a malformed ciphertext or a passphrase; the viewer's reveal call returns not_available (404) once opened, burned or expired
 - handle_required (400), not_found_or_expired and already_retrieved (200 with ok: false and result.status set, so agents see the reason), slow_down (429), internal_error (500/502)
 
@@ -424,7 +475,7 @@ End-to-end without running code. If the human's AI app shows MCP Apps (Claude, C
 - Agents call the tools. Send share_url and request_url to people; keep request_handle and receipt_url to yourself.
 - A secret sent with create can be viewed once; after that, or at expiry, it is deleted.
 - A request accepts one submission; retrieving it deletes it.
-- In standard mode, payloads pass through Qatom's call to this service and are stored encrypted (with a server-held key) until viewed or retrieved. In end-to-end mode only ciphertext ever leaves you. Either way, do not use it for long-lived master credentials; rotate anything important after handing it over.
+- By default (sealed), plain-text payloads pass through Qatom's call to this service and are then stored only as ciphertext whose key is in the link or derived from the request_handle. In standard mode (opt-out) they are stored under a server-held key until viewed or retrieved. In end-to-end mode only ciphertext ever leaves you. Either way, do not use it for long-lived master credentials; rotate anything important after handing it over.
 
 ## Refunds
 
@@ -437,6 +488,43 @@ Refunds are given on request. Send the free feedback item a message quoting the 
 - Feedback, refunds and questions: the free "Secure Secrets Exchange: feedback" item, or support@todaq.net
 - Built on an open-source secrets core (MIT License, (c) 2012-ongoing delano, contributors), with Qatom per-call tools added.
 `, 'text/plain; charset=utf-8');
+}
+
+// ---------- default mode (sealed): plain text in, encrypted on arrival with a one-time key ----------
+// The gateway sees the secret for the length of this call (it arrived in plain text), encrypts it in the
+// sse-e2e-v1 format with a fresh key, stores only the ciphertext, and returns the key inside the link
+// after #. The key is not stored or logged, so the stored copy cannot be read by the operator afterwards.
+function sealE2E(text, key) {
+  const iv = crypto.randomBytes(12), c = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const ct = Buffer.concat([c.update(text, 'utf8'), c.final()]);
+  return E2E_PREFIX + Buffer.concat([iv, ct, c.getAuthTag()]).toString('base64url');
+}
+async function createSealed(res, p, payload) {
+  const item = 'create';
+  const ttl = ttlFrom(p.ttl_hours);
+  if (ttl.bad) return err(res, 400, item, 'bad_value', `ttl_hours must be a whole number from ${TTL_MIN} to ${TTL_MAX}.`, `Use ${TTL_MIN}-${TTL_MAX}, or leave it out for ${TTL_DEFAULT}.`, { accepts: [{ input: 'ttl_hours', unit: 'hours', range: [TTL_MIN, TTL_MAX] }] });
+  let key = crypto.randomBytes(32);
+  const ct = sealE2E(payload, key), frag = key.toString('base64url');
+  key.fill(0); key = null;
+  const id = rand(24), rtoken = rand(24), sec = ttl.value * 3600, expires = isoIn(sec);
+  await store.set(`sse:e2e:${sha(id)}`, JSON.stringify({ ct, expires_at: expires }), sec);
+  await store.set(`sse:e2er:${sha(rtoken)}`, JSON.stringify({ h: sha(id), expires_at: expires }), sec + 7 * 86400);
+  send(res, 200, {
+    ok: true, item: 'secure-secret-create', answer_type: 'action', as_of: nowIso(),
+    inputs: { payload: `[${payload.length} characters, not echoed]`, ...(p.ttl_hours !== undefined ? { ttl_hours: ttl.value } : {}), ...(p.mode ? { mode: 'sealed' } : {}) },
+    defaulted_inputs: { ...(ttl.defaulted ? { ttl_hours: { value: TTL_DEFAULT, source: 'default' } } : {}), ...(p.mode ? {} : { mode: { value: 'sealed', source: 'default' } }) },
+    result: {
+      mode: 'sealed',
+      share_url: `${PUBLIC_ORIGIN}/v/${id}#${frag}`,
+      receipt_url: `${PUBLIC_ORIGIN}/api/e2e/receipt/${rtoken}`,
+      burns_on_view: true, expires_at: expires,
+      protection: 'Encrypted on arrival with a one-time key. The key is only in share_url after #; it is not stored, so the stored copy cannot be read by this service. The secret did reach Qatom and this service in plain text during this call: for end-to-end, encrypt it yourself first (llms.txt, End-to-end mode).',
+      recipient_needs: 'Only a web browser. No account, no payment. The browser decrypts locally.',
+    },
+    summary: `One-time link ready until ${expires}. Encrypted by default; the key is in the link, not on the server.`,
+    next_steps: [{ action: 'Send share_url, including the part after #, to the recipient.' }, { action: 'GET receipt_url to see whether it was viewed; POST {"action":"burn"} to it to delete it early.' }],
+    disclaimer: 'Anyone holding the full link can view the secret once. Keep it out of logs and send it only to the intended recipient.',
+  });
 }
 
 // ---------- end-to-end mode (sse-e2e-v1): the buyer encrypts; the key travels only in the link's #fragment ----------
@@ -509,20 +597,21 @@ function securityPage(res) {
   const i = integrity();
   send(res, 200, page('Security', `<h1>How ${NAME} keeps secrets</h1>
 <p>One-time links for passwords, API keys and tokens, for AI agents and the people they work with. A link shows its secret once, then the secret is deleted. Recipients and senders need only a browser.</p>
-<p>There are two modes. <strong>End-to-end</strong> is the one to use when it matters: the secret is encrypted before it leaves the buyer's agent, and the key travels only in the part of the link after <code>#</code>, which browsers never send to a server. <strong>Standard</strong> is simpler, for agents that cannot run code, and asks you to trust the operator.</p>
+<p>There are three modes. <strong>End-to-end</strong> is the one to use when it matters: the secret is encrypted before it leaves the buyer's agent, and the key travels only in the part of the link after <code>#</code>, which browsers never send to a server. <strong>Sealed</strong> is the default when a secret arrives in plain text: we encrypt it at once with a one-time key that lives only in the link (or, for requests, is derived from the requester's handle) and is never stored. <strong>Standard</strong> is an opt-out and asks you to trust the operator.</p>
 <h2>Who can see the secret</h2>
-<table><tr><th></th><th>End-to-end</th><th>Standard</th></tr>
-<tr><td>This service (server and operator)</td><td>No: ciphertext only</td><td>Yes, while stored</td></tr>
-<tr><td>Qatom (payment rail)</td><td>No: ciphertext only</td><td>Passes through in the purchase call</td></tr>
-<tr><td>Cloudflare (TLS and tunnel)</td><td>No: ciphertext only</td><td>Yes, in transit</td></tr>
-<tr><td>The buyer's AI provider</td><td colspan="2">Yes, if the secret was in the agent's conversation. Outside our control.</td></tr>
-<tr><td>The recipient</td><td colspan="2">Yes, once.</td></tr></table>
+<table><tr><th></th><th>End-to-end</th><th>Sealed (default)</th><th>Standard (opt-out)</th></tr>
+<tr><td>This service (server and operator)</td><td>No: ciphertext only</td><td>During the call only; stored copy is unreadable without the link or handle</td><td>Yes, while stored</td></tr>
+<tr><td>Qatom (payment rail)</td><td>No: ciphertext only</td><td colspan="2">Passes through in the purchase call</td></tr>
+<tr><td>Cloudflare (TLS and tunnel)</td><td>No: ciphertext only</td><td colspan="2">Yes, in transit</td></tr>
+<tr><td>The buyer's AI provider</td><td colspan="3">Yes, if the secret was in the agent's conversation. Outside our control.</td></tr>
+<tr><td>The recipient</td><td colspan="3">Yes, once.</td></tr></table>
 <h2>What happens to it</h2>
 <ul>
 <li><strong>End-to-end links:</strong> we store the ciphertext only, until first view, a burn or expiry (1 to 168 hours). Opening it deletes it on the server, then the recipient's browser decrypts it.</li>
 <li><strong>End-to-end requests:</strong> the requester's agent adds a key after <code>#</code> in the request link. The sender's browser encrypts before sending. The requester decrypts after retrieving.</li>
-<li><strong>Standard links:</strong> stored encrypted at rest by the open-source secrets core, with a key held on the server. Deleted on first view or expiry.</li>
-<li><strong>Standard requests:</strong> sealed with AES-256-GCM using a key held on the server. Deleted on retrieval or expiry.</li>
+<li><strong>Sealed links (default):</strong> encrypted on arrival in the same format as end-to-end links, with a fresh key that is put after <code>#</code> in the link and not stored or logged. We keep the ciphertext only. Deleted on first view, a burn or expiry.</li>
+<li><strong>Requests (default):</strong> each request has its own X25519 key pair whose private half is derived from the requester's handle, which we store only as a hash. A submitted secret is sealed to the public half, so the stored copy opens only when the requester retrieves it with the handle. Deleted on retrieval or expiry.</li>
+<li><strong>Standard links (opt-out):</strong> stored encrypted at rest by the open-source secrets core, with a key held on the server. Deleted on first view or expiry.</li>
 <li><strong>Logs:</strong> the gateway logs the tool name and the Qatom transaction id. It never logs secrets, handles, keys or links.</li>
 </ul>
 <h2>Check it yourself</h2>

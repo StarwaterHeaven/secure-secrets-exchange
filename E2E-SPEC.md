@@ -28,7 +28,7 @@ The buyer's agent encrypts a secret before it reaches Secure Secrets Exchange. T
 2. Give the sender `request_url + "#" + key`. The page shows "End-to-end encrypted", and the sender's browser encrypts the secret (and the optional note) before submitting.
 3. Poll the free retrieve URL with `request_handle`. When delivered, `e2e` is `true` and `payload` (and `note`, if any) are sse-e2e-v1 payloads. Decrypt them with your key.
 
-Without a `#key`, both flows fall back to standard mode.
+Without a `#key`, both flows fall back to sealed mode (the default): the secret reaches the server in plain text, is encrypted at once, and only ciphertext is stored, with the key in the link (create) or derived from the request handle (request). Standard mode, with a server-held key, is used only when the buyer sends `mode: "standard"` or a passphrase.
 
 ## In-chat card (MCP App)
 

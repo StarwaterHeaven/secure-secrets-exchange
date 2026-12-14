@@ -47,6 +47,26 @@ try {
   r = await post('/api/feedback', { message: 'hello there' }); j = await r.json(); assert.match(j.result.reference, /^SSE-FB-/); ok('feedback');
   r = await fetch(B + '/api/inbox', { headers: { authorization: 'Bearer inbox' } }); j = await r.json(); assert.equal(j.feedback[0].message, 'hello there'); ok('inbox');
   r = await fetch(B + '/api/inbox'); assert.equal(r.status, 404); ok('inbox needs token');
+  // ---------- default mode: sealed (encrypted on arrival, key only in the link) ----------
+  {
+    const nc = await import('node:crypto');
+    lastConceal = null;
+    r = await post(`/paid/${SP}/create`, { payload: 'sk-sealed-777 é✓', ttl_hours: 3 }, auth); j = await r.json();
+    assert.equal(r.status, 200); assert.equal(j.result.mode, 'sealed'); assert.equal(j.defaulted_inputs.mode.source, 'default');
+    assert.equal(lastConceal, null); assert.ok(!JSON.stringify(j).includes('sk-sealed-777')); ok('plain text defaults to sealed: core not called, secret not echoed');
+    const [base, frag] = j.result.share_url.split('#'); assert.match(frag, /^[A-Za-z0-9_-]{43}$/); assert.match(base, /\/v\/[A-Za-z0-9_-]{32}$/); ok('sealed share_url carries the key after #');
+    const sid = base.split('/v/')[1];
+    r = await fetch(`${B}/api/e2e/reveal/${sid}`, { method: 'POST' }); const rv = await r.json(); const ctx = rv.result?.ciphertext ?? rv.ciphertext ?? rv.result?.ct ?? rv.ct;
+    assert.ok(typeof ctx === 'string' && ctx.startsWith('sse-e2e-v1.') && !ctx.includes('sk-sealed')); 
+    const raw = Buffer.from(ctx.slice(11), 'base64url'), d = nc.createDecipheriv('aes-256-gcm', Buffer.from(frag, 'base64url'), raw.subarray(0, 12));
+    d.setAuthTag(raw.subarray(raw.length - 16)); assert.equal(Buffer.concat([d.update(raw.subarray(12, raw.length - 16)), d.final()]).toString('utf8'), 'sk-sealed-777 é✓'); ok('server holds only ciphertext; the link key decrypts it (sse-e2e-v1)');
+    r = await fetch(`${B}/api/e2e/reveal/${sid}`, { method: 'POST' }); assert.equal(r.status, 404); ok('sealed link burns on first view');
+    r = await post(`/paid/${SP}/create`, { payload: 'sk-std', mode: 'standard' }, auth); j = await r.json();
+    assert.equal(j.result.mode, 'standard'); assert.equal(j.result.mode_source, 'requested'); assert.equal(lastConceal.secret.secret, 'sk-std'); ok('mode "standard" opts out');
+    r = await post(`/paid/${SP}/create`, { payload: 'x', mode: 'sealed', passphrase: 'pp' }, auth); assert.equal(r.status, 400); ok('sealed + passphrase refused');
+    r = await post(`/paid/${SP}/create`, { payload: 'x', mode: 'loud' }, auth); assert.equal((await r.json()).error.code, 'bad_value'); ok('unknown mode refused');
+    r = await post(`/paid/${SP}/create`, { payload: 'sse-e2e-v1.' + Buffer.alloc(40, 1).toString('base64url'), mode: 'standard' }, auth); assert.equal(r.status, 400); ok('standard + e2e ciphertext refused');
+  }
   // ---------- end-to-end mode ----------
   const { webcrypto } = await import('node:crypto');
   const b64u = (b) => Buffer.from(b).toString('base64url');
