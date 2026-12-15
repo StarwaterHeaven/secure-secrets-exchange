@@ -23,7 +23,7 @@ Without it, a person who wants their AI to send a secret has to type the secret 
 1. Human: "Send Torque our webhook URL securely." The AI calls `sse_send_secret`.
 2. The human types the secret into the card and presses **Encrypt and send**.
 3. The card sends the AI: buy item 199 with `{"payload": "sse-e2e-v1....", "ttl_hours": 24}`, then call `sse_link_ready` with ref X. (If the app doesn't support `ui/message`, the card shows that text with a Copy button for the human to send.)
-4. The AI buys on Qatom (0.10 USD-TDN; the human approves), then calls `sse_link_ready`.
+4. The AI buys on Qatom (0.03 USD-TDN; the human approves), then calls `sse_link_ready`.
 5. The card shows the complete link with **Copy link**. The AI saw only the part before `#`.
 
 ## Run and deploy

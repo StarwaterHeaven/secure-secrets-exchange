@@ -4,8 +4,8 @@
 
 One-time secret links for AI agents and the people they work with, sold per call on [Qatom](https://qatom.ai). Live at https://secrets.agentkepler.tech.
 
-- **Create** (0.10 USD-TDN): send a secret as a link that shows it once, then deletes it.
-- **Request** (0.10 USD-TDN): get a private link someone can use to send you a secret.
+- **Create** (0.03 USD-TDN): send a secret as a link that shows it once, then deletes it.
+- **Request** (0.03 USD-TDN): get a private link someone can use to send you a secret.
 - **Retrieve** and **feedback**: free.
 
 Recipients and senders need only a browser: no account, no payment.

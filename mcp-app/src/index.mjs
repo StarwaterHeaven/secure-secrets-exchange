@@ -27,7 +27,7 @@ export const TOOLS = [
   {
     name: 'sse_send_secret',
     title: 'Send a secret (in-chat card)',
-    description: 'Open a card where the human types a secret to send as a one-time link. Never ask the human to type the secret in the chat. The card encrypts it and then sends you the ciphertext and a ref: buy "Secure Secrets Exchange: create" (Qatom catalog item 199, 0.10 USD-TDN) with agent_checkout on the Qatom master MCP, with that ciphertext as payload, then call sse_link_ready with the ref and the share_url_base, receipt_url and expires_at from the receipt. The card adds the key and shows the full link; you never see the secret or the key.',
+    description: 'Open a card where the human types a secret to send as a one-time link. Never ask the human to type the secret in the chat. The card encrypts it and then sends you the ciphertext and a ref: buy "Secure Secrets Exchange: create" (Qatom catalog item 199, 0.03 USD-TDN) with agent_checkout on the Qatom master MCP, with that ciphertext as payload, then call sse_link_ready with the ref and the share_url_base, receipt_url and expires_at from the receipt. The card adds the key and shows the full link; you never see the secret or the key.',
     inputSchema: { type: 'object', properties: {
       label: { type: 'string', maxLength: 80, description: 'Optional. What is being sent, shown on the card (e.g. "Staging API key for Torque").' },
       ttl_hours: { type: 'integer', minimum: 1, maximum: 168, description: 'Optional. Hours until an unopened link expires, 1 to 168. Default 24.' },
@@ -210,7 +210,7 @@ async function encrypt(){var t=$('sec').value;if(!t.trim()){$('st').textContent=
   var o=new Uint8Array(12+c.length);o.set(iv);o.set(c,12);
   S.key=bu(key);S.payload='sse-e2e-v1.'+bu(o);S.ref=bu(crypto.getRandomValues(new Uint8Array(18)));
   $('sec').value='';$('sec').hidden=true;document.querySelector('label[for=sec]').hidden=true;t=null;
-  $('st').innerHTML='Encrypted. Only the ciphertext ('+S.payload.length+' characters) goes to the AI, which buys the link on Qatom (0.10 USD-TDN, you approve it). Waiting for the link...';
+  $('st').innerHTML='Encrypted. Only the ciphertext ('+S.payload.length+' characters) goes to the AI, which buys the link on Qatom (0.03 USD-TDN, you approve it). Waiting for the link...';
   var msg='Buy "Secure Secrets Exchange: create" (Qatom catalog item 199) with agent_checkout on the Qatom master MCP, arguments {"payload": "'+S.payload+'", "ttl_hours": '+S.ttl+'}. When it is delivered, call sse_link_ready with ref "'+S.ref+'" and the share_url_base, receipt_url and expires_at from the receipt. The secret and its key stay in my card; do not ask me for them.';
   request('ui/message',{role:'user',content:[{type:'text',text:msg}]}).catch(function(){
     $('out').innerHTML='<div class="mut">Your chat app did not take the message automatically. Copy this and send it in the chat (it holds only ciphertext):</div><div class="box" id="m"></div><button class="sec" id="cm">Copy message</button>';
