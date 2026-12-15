@@ -83,6 +83,22 @@ try {
     r = await post(`/paid/${SP}/create`, { payload: ct, ref: 'short' }, auth); assert.equal(r.status, 400); ok('malformed ref refused');
     r = await fetch(`${B}/status`); j = await r.json(); assert.ok(j.result.security.send_page_script_csp.includes(h.slice(1, -1).slice(0, 20))); ok('status lists the send page script hash');
   }
+  // ---------- browser receive page ----------
+  {
+    const nc = await import('node:crypto');
+    for (const pth of ['/receive', '/collect']) {
+      r = await fetch(B + pth); const html = await r.text(); const m = html.match(/<script>([\s\S]*)<\/script>/);
+      assert.equal(r.status, 200); assert.ok(r.headers.get('content-security-policy').includes("'sha256-" + nc.createHash('sha256').update(m[1], 'utf8').digest('base64') + "'")); new Function(m[1]);
+    }
+    ok('receive and collect pages: 200, CSP pins the script, script parses');
+    const ref = 'recvREFabcdefghijklmnop12';
+    r = await post(`/paid/${SP}/request`, { label: 'DB password', ttl_hours: 2, ref }, auth); j = await r.json();
+    assert.equal(j.result.status, 'handed_to_page'); assert.ok(!JSON.stringify(j).includes('REQ-') && !JSON.stringify(j).includes('/in/')); ok('request with ref: the agent gets no handle or link');
+    r = await post(`/paid/${SP}/request`, { ref }, auth); assert.equal(r.status, 409); ok('a ref works once');
+    r = await fetch(`${B}/api/receive/${ref}`); j = await r.json(); assert.equal(j.result.status, 'ready'); assert.match(j.result.request_handle, /^REQ-/); assert.match(j.result.request_url, /\/in\//);
+    r = await fetch(`${B}/api/receive/${ref}`); assert.equal((await r.json()).result.status, 'waiting'); ok('receive page picks up the handle once');
+    r = await post(`/paid/${SP}/request`, { ref: 'bad' }, auth); assert.equal(r.status, 400); ok('malformed request ref refused');
+  }
   // ---------- end-to-end mode ----------
   const { webcrypto } = await import('node:crypto');
   const b64u = (b) => Buffer.from(b).toString('base64url');

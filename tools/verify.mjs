@@ -6,13 +6,13 @@ const origin = (process.argv[2] || 'https://secrets.agentkepler.tech').replace(/
 const src = readFileSync(new URL('../gateway/server.mjs', import.meta.url), 'utf8');
 const pick = (name) => src.match(new RegExp(`const ${name} = String\\.raw\`([\\s\\S]*?)\`;`))[1];
 const csp = (js) => `'sha256-${createHash('sha256').update(js, 'utf8').digest('base64')}'`;
-const want = { viewer: csp(pick('VIEWER_JS')), sender: csp(pick('SENDER_JS')), send: csp(pick('SEND_JS')) };
+const want = { viewer: csp(pick('VIEWER_JS')), sender: csp(pick('SENDER_JS')), send: csp(pick('SEND_JS')), receive: csp(pick('RECV_JS')) };
 const viewer = await fetch(`${origin}/v/${'a'.repeat(32)}`);
 const status = await (await fetch(`${origin}/status`)).json();
 const sendPage = await fetch(`${origin}/send`);
-const live = { viewer: viewer.headers.get('content-security-policy') || '', sender: status.result?.security?.sender_script_csp || '', send: sendPage.headers.get('content-security-policy') || '' };
+const live = { viewer: viewer.headers.get('content-security-policy') || '', sender: status.result?.security?.sender_script_csp || '', send: sendPage.headers.get('content-security-policy') || '', receive: (await fetch(`${origin}/receive`)).headers.get('content-security-policy') || '' };
 let ok = true;
-for (const k of ['viewer', 'sender', 'send']) {
+for (const k of ['viewer', 'sender', 'send', 'receive']) {
   const match = live[k].includes(want[k]);
   ok &&= match;
   console.log(`${k} script: ${match ? 'MATCHES' : 'DIFFERS'} the source (${want[k]})`);

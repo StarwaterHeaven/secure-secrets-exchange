@@ -16,6 +16,8 @@ Recipients and senders need only a browser: no account, no payment.
 
 **Browser send page.** People whose AI app can't show in-chat cards go to https://secrets.agentkepler.tech/send. They type the secret, the browser encrypts it and keeps the key, and the page gives them one message to paste to their AI. The AI buys the link with the ciphertext only, and the page shows the finished link. End-to-end, no extra connector.
 
+**Browser receive page.** https://secrets.agentkepler.tech/receive does the same for asking: the person says what they need, their AI sets up the request, and the page gives them a link to forward (the sender's browser encrypts with their key) and a private collect link. The AI never gets the handle, so the secret never passes through the chat.
+
 **In-chat app (MCP App).** For people whose AI app shows MCP Apps (Claude, ChatGPT, Hermes and others), add `https://sse-mcp.agentkepler.tech/mcp` as a second connector (no sign-in). The human types the secret into a card inside the chat, not into the chat itself. The card encrypts it end-to-end and gives the AI only the ciphertext to buy the link with on Qatom. The AI never sees the secret or the key. A second card opens links. Payments still go through the Qatom master MCP. This connector is temporary: it goes away when Qatom serves MCP Apps itself. See [mcp-app/README.md](mcp-app/README.md).
 
 ## In practice
@@ -27,7 +29,7 @@ First real runs (19 Oct 2026): an agent that had no part in building this servic
 | Path | What |
 |---|---|
 | `gateway/server.mjs` | The Qatom gateway: paid tools, sender and viewer pages, end-to-end mode, security page, llms.txt |
-| `gateway/test.mjs` | 54 tests, run with `node gateway/test.mjs` (in-memory store; set `REDIS_URL` to run them against Valkey) |
+| `gateway/test.mjs` | 59 tests, run with `node gateway/test.mjs` (in-memory store; set `REDIS_URL` to run them against Valkey) |
 | `mcp-app/` | The in-chat app: a Cloudflare Worker serving two cards (send, open) over MCP. 14 tests: `node mcp-app/test/run.mjs` |
 | `deploy/` | docker compose (secrets core, Valkey, gateway) and the server setup, including the Cloudflare Tunnel allowlist |
 | `examples/` | sse-e2e-v1 in Python and Node |

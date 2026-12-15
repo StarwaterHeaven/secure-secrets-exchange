@@ -116,7 +116,7 @@ tunnel: $TID
 credentials-file: /etc/cloudflared/$TID.json
 ingress:
   - hostname: $HOSTNAME_PUBLIC
-    path: ^/(|status|security|llms\.txt|\.well-known/security\.txt|paid/[^/]+/(create|request)|send|in/[A-Za-z0-9_-]+|v/[A-Za-z0-9_-]+|api/(retrieve|feedback|inbox|send/[A-Za-z0-9_-]+|e2e/(reveal|receipt)/[A-Za-z0-9_-]+))$
+    path: ^/(|status|security|llms\.txt|\.well-known/security\.txt|paid/[^/]+/(create|request)|send|receive|collect|in/[A-Za-z0-9_-]+|v/[A-Za-z0-9_-]+|api/(retrieve|feedback|inbox|(send|receive)/[A-Za-z0-9_-]+|e2e/(reveal|receipt)/[A-Za-z0-9_-]+))$
     service: http://127.0.0.1:8080
   - hostname: $HOSTNAME_PUBLIC
     path: ^/((secret|receipt|private)/[a-z0-9]{20,}|api/v3/guest/(secret|receipt)/[a-z0-9]{20,}(/(reveal|burn))?|dist/.+|favicon\.ico|robots\.txt|img/.+)$

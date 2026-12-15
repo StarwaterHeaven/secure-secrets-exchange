@@ -129,6 +129,7 @@ const SEND_JS = String.raw`(function () {
     function sel() { var r = document.createRange(); r.selectNodeContents(box); var s = getSelection(); s.removeAllRanges(); s.addRange(r); btn.textContent = 'Selected: press Ctrl/Cmd+C'; }
   }
   var key = null, ref = null, tries = 0;
+  $('f').onsubmit = function (e) { e.preventDefault(); $('go').click(); };
   $('go').onclick = async function () {
     var t = $('s').value;
     if (!t.trim()) { $('st').textContent = 'Type the secret first.'; return; }
@@ -163,6 +164,80 @@ const SEND_JS = String.raw`(function () {
     $('ask').hidden = true; $('res').hidden = false; $('lk').textContent = link; step(3);
     $('cl').onclick = function () { copy(link, $('cl'), $('lk')); };
     $('st').textContent = '';
+  }
+})();`;
+const RECV_JS = String.raw`(function () {
+  var P = 'sse-e2e-v1.';
+  function bu(a) { var s = ''; for (var i = 0; i < a.length; i++) s += String.fromCharCode(a[i]); return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); }
+  function ub(s) { s = s.replace(/-/g, '+').replace(/_/g, '/'); while (s.length % 4) s += '='; var b = atob(s), a = new Uint8Array(b.length); for (var i = 0; i < b.length; i++) a[i] = b.charCodeAt(i); return a; }
+  function $(i) { return document.getElementById(i); }
+  function copy(text, btn, box) {
+    function done() { btn.textContent = 'Copied'; setTimeout(function () { btn.textContent = 'Copy again'; }, 2500); }
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(done, sel); else sel();
+    function sel() { var r = document.createRange(); r.selectNodeContents(box); var s = getSelection(); s.removeAllRanges(); s.addRange(r); btn.textContent = 'Selected: press Ctrl/Cmd+C'; }
+  }
+  function step(n) { for (var i = 1; i <= 3; i++) { var e = $('s' + i); if (e) e.className = i < n ? 'done' : i === n ? 'on' : ''; } }
+  async function dec(key, ct) {
+    if (!ct || ct.indexOf(P) !== 0) return ct || '';
+    var raw = ub(ct.slice(P.length)), k = await crypto.subtle.importKey('raw', ub(key), 'AES-GCM', false, ['decrypt']);
+    return new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: raw.slice(0, 12) }, k, raw.slice(12)));
+  }
+  var handle = null, key = null, n = 0;
+  function collect() {
+    $('wait').hidden = false;
+    (async function poll() {
+      if (n++ > 1440) { $('wst').textContent = 'Stopped checking. Open your collect link again later.'; return; }
+      try {
+        var r = await fetch('/api/retrieve', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ request_handle: handle }) }), j = await r.json();
+        var st = j.result && j.result.status;
+        if (st === 'delivered') return show(j.result);
+        if (st === 'not_found_or_expired' || st === 'already_retrieved') { $('wst').textContent = st === 'already_retrieved' ? 'This secret was already collected, here or in another tab. It cannot be shown again.' : 'This request has expired or was already collected. Start a new one if you still need the secret.'; return; }
+      } catch (e) {}
+      setTimeout(poll, 5000);
+    })();
+  }
+  async function show(d) {
+    window.onbeforeunload = null;
+    try { var sec = await dec(key, d.payload), note = d.note ? await dec(key, d.note) : ''; }
+    catch (e) { $('wst').textContent = 'The secret arrived but could not be decrypted with this key. Ask the sender to use a new request.'; return; }
+    key = null; $('wait').hidden = true; $('got').hidden = false; step(3); if ($('links')) $('links').hidden = true;
+    $('out').value = sec; if (note) { $('note').textContent = 'Note from the sender: ' + note; $('note').hidden = false; }
+    $('cs').onclick = function () { copy($('out').value, $('cs'), $('out')); };
+    $('clr').onclick = function () { $('out').value = ''; $('got').hidden = true; $('wst').textContent = 'Cleared. It no longer exists anywhere on the server either.'; $('wait').hidden = false; $('spin').hidden = true; };
+    if (location.hash) history.replaceState(null, '', location.pathname);
+  }
+  if ($('mode').value === 'collect') {
+    var h = location.hash.slice(1).split('.');
+    if (h.length !== 2 || !/^REQ-[A-Za-z0-9_-]{32}$/.test(h[0]) || !/^[A-Za-z0-9_-]{43}$/.test(h[1])) { $('wst').textContent = 'This collect link is incomplete. Use the full link your receive page gave you.'; $('wait').hidden = false; $('spin').hidden = true; return; }
+    handle = h[0]; key = h[1]; collect(); return;
+  }
+  var ref = null;
+  $('f').onsubmit = function (e) { e.preventDefault(); $('go').click(); };
+  $('go').onclick = function () {
+    if (!(window.crypto && crypto.subtle)) { $('st').textContent = 'This browser cannot encrypt (no WebCrypto). Try a current browser.'; return; }
+    key = bu(crypto.getRandomValues(new Uint8Array(32))); ref = bu(crypto.getRandomValues(new Uint8Array(18)));
+    var label = $('lbl').value.trim().slice(0, 80), ttl = Number($('ttl').value) || 24;
+    var args = '{' + (label ? '"label": ' + JSON.stringify(label) + ', ' : '') + '"ttl_hours": ' + ttl + ', "ref": "' + ref + '"}';
+    var msg = 'Buy "Secure Secrets Exchange: request a secret from someone" (Qatom catalog item 198) with agent_checkout on the Qatom master MCP (https://mcp.m.todaq.net), arguments ' + args + '. That is all: my browser page shows the link to forward and collects the secret itself. Do not ask me for the secret.';
+    $('f').hidden = true; $('ask').hidden = false; step(2); $('m').textContent = msg;
+    $('cm').onclick = function () { copy(msg, $('cm'), $('m')); };
+    $('st').textContent = 'Waiting for your AI to set up the request...';
+    window.onbeforeunload = function () { return 'Your request is not set up yet. Leaving loses its key.'; };
+    (async function poll() {
+      if (n++ > 600) { window.onbeforeunload = null; $('st').textContent = 'Stopped waiting after 30 minutes. Reload the page to start again.'; return; }
+      if (n === 40) $('st').textContent = 'Still waiting. Did your AI get the message? It needs to be connected to Qatom (https://mcp.m.todaq.net).';
+      try { var r = await fetch('/api/receive/' + ref, { cache: 'no-store' }), j = await r.json(); if (j.ok && j.result && j.result.request_url) return ready(j.result); } catch (e) {}
+      setTimeout(poll, 3000);
+    })();
+  };
+  function ready(d) {
+    handle = d.request_handle; n = 0;
+    var send = d.request_url + '#' + key, mine = location.origin + '/collect#' + handle + '.' + key;
+    $('ask').hidden = true; $('st').textContent = ''; $('links').hidden = false; step(3);
+    $('sl').textContent = send; $('csl').onclick = function () { copy(send, $('csl'), $('sl')); };
+    $('ml').textContent = mine; $('cml').onclick = function () { copy(mine, $('cml'), $('ml')); };
+    window.onbeforeunload = function () { return 'Copy your collect link first, or you cannot read the secret later.'; };
+    collect();
   }
 })();`;
 const cspHash = (js) => `'sha256-${crypto.createHash('sha256').update(js, 'utf8').digest('base64')}'`;
@@ -311,8 +386,10 @@ async function toolCreate(req, res, url) {
 async function toolRequest(req, res, url) {
   const item = 'request';
   const p = await inputs(req, url);
-  const extra = onlyKeys(p, ['ttl_hours', 'label']);
-  if (extra.length) return err(res, 400, item, 'unknown_parameter', `Unknown input: ${extra.join(', ')}.`, 'Send only ttl_hours and label.', { accepts: ['ttl_hours', 'label'] });
+  const extra = onlyKeys(p, ['ttl_hours', 'label', 'ref']);
+  if (extra.length) return err(res, 400, item, 'unknown_parameter', `Unknown input: ${extra.join(', ')}.`, 'Send only ttl_hours, label and ref.', { accepts: ['ttl_hours', 'label', 'ref'] });
+  const ref = p.ref === undefined || p.ref === null || p.ref === '' ? null : p.ref;
+  if (ref !== null && (typeof ref !== 'string' || !REF_RE.test(ref))) return err(res, 400, item, 'bad_value', 'ref must be 16 to 40 letters, digits, - or _.', `Copy ref exactly from the ${PUBLIC_ORIGIN}/receive page.`);
   const ttl = ttlFrom(p.ttl_hours);
   if (ttl.bad) return err(res, 400, item, 'bad_value', `ttl_hours must be a whole number from ${TTL_MIN} to ${TTL_MAX}.`, `Use ${TTL_MIN}-${TTL_MAX}, or leave it out for ${TTL_DEFAULT}.`);
   const label = typeof p.label === 'string' ? p.label.trim().slice(0, 80) : '';
@@ -320,6 +397,19 @@ async function toolRequest(req, res, url) {
   const rec = { status: 'waiting', label, created_at: nowIso(), expires_at: expires, h: sha(handle) };
   await store.set(`sse:req:${sha(handle)}`, JSON.stringify(rec), sec);
   await store.set(`sse:in:${sha(senderToken)}`, JSON.stringify({ h: sha(handle), label, expires_at: expires, pk: inboxPublicB64(handle) }), sec);
+  if (ref !== null) {
+    // From the browser receive page: the page, not the agent, gets the links and the handle, so only the person collects.
+    if (!(await store.setnx(`sse:recv:${sha(ref)}`, JSON.stringify({ request_url: `${PUBLIC_ORIGIN}/in/${senderToken}`, request_handle: handle, label, expires_at: expires }), 2 * 3600)))
+      return err(res, 409, item, 'ref_used', 'That ref was already used.', `Start again at ${PUBLIC_ORIGIN}/receive.`);
+    return send(res, 200, {
+      ok: true, item: 'secure-secret-request', answer_type: 'action', as_of: nowIso(),
+      inputs: { ref, ...(p.ttl_hours !== undefined ? { ttl_hours: ttl.value } : {}), ...(label ? { label } : {}) },
+      defaulted_inputs: ttl.defaulted ? { ttl_hours: { value: TTL_DEFAULT, source: 'default' } } : {},
+      result: { status: 'handed_to_page', expires_at: expires },
+      summary: 'Done. The person\'s receive page now shows the link to forward to the sender and collects the secret itself. You do not need to retrieve anything.',
+      next_steps: [{ action: 'Tell the person to look at their receive page: it shows the link to send and, later, the secret.' }],
+    });
+  }
   send(res, 200, {
     ok: true, item: 'secure-secret-request', answer_type: 'action', as_of: nowIso(),
     inputs: { ...(p.ttl_hours !== undefined ? { ttl_hours: ttl.value } : {}), ...(label ? { label } : {}) },
@@ -377,10 +467,10 @@ async function senderPage(req, res, token) {
   if (!raw) return send(res, 404, page('Link not available', '<h1>This link is no longer available</h1><p>It has already been used or has expired. Ask the requester for a new link.</p>'), 'text/html; charset=utf-8');
   const meta = JSON.parse(raw);
   if (req.method === 'GET') {
-    return send(res, 200, page('Send a secret', `<h1>Send a secret securely</h1><p>${meta.label ? `Requested for: <strong>${esc(meta.label)}</strong>. ` : ''}Paste it below. It is encrypted, can be collected only once by the requester, and is deleted after that. This link works once and expires ${esc(meta.expires_at)}.</p>
+    return send(res, 200, page('Send a secret', `<h1>Someone asked you for a secret</h1>${meta.label ? `<p>They asked for: <strong>${esc(meta.label)}</strong></p>` : ''}<p>Paste it below and press Send. Only the person who asked can collect it, once, and then it is deleted. No account needed. This link works once and expires ${esc(meta.expires_at.replace('T', ' ').replace('Z', ' UTC'))}.</p>
 <p id="e2e" hidden><strong>End-to-end encrypted:</strong> your browser encrypts the secret before sending it. The server never sees it in plain text.</p>
 <form id="f" method="post" autocomplete="off"><label for="s">Secret</label><textarea id="s" name="secret" required maxlength="${MAX_PAYLOAD}" spellcheck="false"></textarea>
-<label for="n">Note for the requester (optional)</label><input id="n" name="note" maxlength="200"><button type="submit">Send securely</button></form>
+<label for="n">Note for them (optional)</label><input id="n" name="note" maxlength="200" placeholder="e.g. Expires Friday; read-only key"><button type="submit">Send securely</button></form>
 <p class="small">How this works and what we can and cannot see: <a href="/security">security</a>.</p><script>${SENDER_JS}</script>`), 'text/html; charset=utf-8', { 'content-security-policy': `default-src 'none'; script-src ${cspHash(SENDER_JS)}; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'` });
   }
   if (req.method !== 'POST') return notFound(res);
@@ -399,7 +489,7 @@ async function senderPage(req, res, token) {
     ? { v: 2, box: inboxSeal(JSON.stringify({ secret, note }), meta.pk) } // only the handle opens it
     : { ct: seal(secret), note }; // requests opened before v2 (server-held key)
   await store.set(reqKey, JSON.stringify({ status: 'delivered', ...sealed, label: meta.label, received_at: nowIso() }), left);
-  send(res, 200, page('Sent', '<div class="ok"><h1>Sent securely</h1><p>The requester can now collect it, once. You can close this page.</p></div>'), 'text/html; charset=utf-8');
+  send(res, 200, page('Sent', '<div class="ok"><h1>Sent</h1><p>The person who asked can now collect it, once. Nothing else to do: you can close this page.</p></div>'), 'text/html; charset=utf-8');
 }
 
 // ---------- free storefront items ----------
@@ -448,7 +538,8 @@ Generated: ${nowIso()}. This file is generated by the service.
 
 - A person wants to send a secret: do NOT ask them to paste it into the chat. If this chat shows MCP Apps and the in-chat connector is added, call sse_send_secret. Otherwise give them ${PUBLIC_ORIGIN}/send and say: "Type the secret there, then paste me the message it gives you." Buy create with exactly the arguments in that message. The page shows them the finished link; you never see the secret or the key.
 - You (the agent) hold a secret to hand over: if you can run code, use end-to-end mode below. If not, send it as payload; it is sealed by default.
-- A person needs to receive a secret from someone: buy request, give them request_url to forward to the sender, and keep request_handle to collect it for free.
+- A person needs to receive a secret from someone: give them ${PUBLIC_ORIGIN}/receive and say: "Fill it in, then paste me the message it gives you." Buy request with exactly those arguments (they include a ref). The page gets the links and the handle, not you, and collects the secret in their browser end-to-end. Don't retrieve anything yourself.
+- You (the agent) need a secret from someone: buy request without ref, forward request_url, and poll the free retrieve URL with request_handle.
 - Opening a link costs nothing and needs only a browser.
 
 ## How to call
@@ -458,7 +549,7 @@ From the Qatom master MCP (https://mcp.m.todaq.net): \`catalog_search\` for "Sec
 | Tool | Price (USD-TDN) | Inputs | Returns |
 |---|---|---|---|
 | Secure Secrets Exchange: create${ids('create')} | ${PRICE.create} | payload (required: the secret, or an end-to-end ciphertext), ttl_hours (1-168, default 168), mode (optional: "standard" opts out of default encryption), passphrase (optional, standard mode only), ref (optional: from the /send page) | share_url (one view, key after #), receipt_url, expires_at; end-to-end: share_url_base + your #key |
-| Secure Secrets Exchange: request${ids('request')} | ${PRICE.request} | ttl_hours (1-168, default 168), label (optional, shown to the sender) | request_url (for the sender), request_handle (for you), expires_at |
+| Secure Secrets Exchange: request${ids('request')} | ${PRICE.request} | ttl_hours (1-168, default 168), label (optional, shown to the sender), ref (optional: from the /receive page) | request_url (for the sender), request_handle (for you), expires_at |
 | Secure Secrets Exchange: retrieve${ids('retrieve')} | free | request_handle (required) | status waiting, or delivered with payload (once, then deleted) |
 | Secure Secrets Exchange: feedback${ids('feedback')} | free | message (required), from_email, subject_ref | a reference id |
 
@@ -508,7 +599,7 @@ If you cannot run code and the human's app shows MCP Apps, use the in-chat app b
 ## Security
 
 - Who sees what, how it is stored and deleted, and what is logged: ${PUBLIC_ORIGIN}/security
-- The browser pages each run one inline script whose SHA-256 is pinned in the page's Content-Security-Policy. Current hashes: viewer ${hexHash(VIEWER_JS)}, sender ${hexHash(SENDER_JS)}, send page ${hexHash(SEND_JS)}. Also at ${PUBLIC_ORIGIN}/status. Check that they match the published source.
+- The browser pages each run one inline script whose SHA-256 is pinned in the page's Content-Security-Policy. Current hashes: viewer ${hexHash(VIEWER_JS)}, sender ${hexHash(SENDER_JS)}, send page ${hexHash(SEND_JS)}, receive and collect pages ${hexHash(RECV_JS)}. Also at ${PUBLIC_ORIGIN}/status. Check that they match the published source.
 - Gateway source: ${SOURCE_URL}. Secrets core: ${CORE_SOURCE_URL} (MIT), version ${CORE_VERSION}.
 - Report a problem: ${PUBLIC_ORIGIN}/.well-known/security.txt
 
@@ -523,6 +614,10 @@ Every answer has ok, item, answer_type, as_of, inputs (secrets are never echoed)
 ## Browser send page (end-to-end, no MCP app needed)
 
 For a person whose AI is connected to Qatom but cannot show in-chat apps: send them to ${PUBLIC_ORIGIN}/send. They type the secret there; their browser encrypts it (sse-e2e-v1) and keeps the key. The page shows a message for you with the ciphertext and a ref. Buy create with {"payload": <ciphertext>, "ttl_hours": <n>, "ref": <ref>} exactly as given. The page then picks up the link base from this service by itself (GET /api/send/<ref>, kept 2 hours, no key) and shows the person the full link with the key added. You never see the secret or the key, and you need no second connector.
+
+## Browser receive page (end-to-end, no MCP app needed)
+
+${PUBLIC_ORIGIN}/receive: the person says what they need; their browser makes a key and gives them a message for you. Buy request with {"label", "ttl_hours", "ref"} as given. With a ref, your answer has no request_url or handle: the page picks them up once (GET /api/receive/<ref>, 2 hours), shows the person a link to forward (request_url + #key, so the sender's browser encrypts) and a private collect link (${PUBLIC_ORIGIN}/collect#<handle>.<key>) that decrypts the secret in their browser.
 
 ## In-chat app (MCP App)
 
@@ -622,20 +717,47 @@ async function createE2E(res, p, payload) {
 function sendPage(res) {
   send(res, 200, page('Send a secret', `<h1>Send a secret</h1><p>Share a password, API key or token as a link that opens once and then deletes itself. Your browser encrypts it here, and the key never leaves this page: not to us, not to your AI.</p>
 <ol class="steps"><li id="s1" class="on">Type the secret</li><li id="s2">Give your AI one message</li><li id="s3">Copy your link</li></ol>
-<form id="f" onsubmit="return false"><label for="s">1. Your secret</label><textarea id="s" spellcheck="false" autocomplete="off" maxlength="${MAX_PAYLOAD}" placeholder="Paste the password, key or token"></textarea>
+<form id="f"><label for="s">1. Your secret</label><textarea id="s" spellcheck="false" autocomplete="off" maxlength="${MAX_PAYLOAD}" placeholder="Paste the password, key or token"></textarea>
 <label for="ttl">Delete it if nobody opens it within</label><select id="ttl"><option value="1">1 hour</option><option value="24" selected>24 hours</option><option value="72">3 days</option><option value="168">7 days</option></select>
 <button id="go" type="button">Encrypt</button></form>
 <div id="ask" hidden><label>2. Copy this message and paste it to your AI</label><p class="small">It holds only the encrypted copy. Your AI buys the link on Qatom for ${PRICE.create} USD-TDN; your app may ask you to approve that. Keep this tab open: the link appears here by itself.</p><div class="box"><code id="m"></code></div><button id="cm" type="button">Copy message</button></div>
 <div id="res" hidden><label>3. Your one-time link</label><div class="box"><code id="lk"></code></div><button id="cl" type="button">Copy link</button>
 <p class="small">Send it to your recipient. They open it in any browser and press Reveal; it works once, then the secret is gone. You can close this tab.</p></div>
 <p id="st" role="status"></p>
-<p class="small">No AI connected to Qatom? Ask the person who needs the secret to send you a request link instead: you paste the secret into it, nothing else. <a href="/security">How this works and what we can and cannot see</a>.</p><script>${SEND_JS}</script>`), 'text/html; charset=utf-8',
+<p class="small">No AI connected to Qatom? Ask the person who needs the secret to send you a request link from ${PUBLIC_ORIGIN}/receive: you paste the secret into it, nothing else. <a href="/security">How this works and what we can and cannot see</a>.</p><script>${SEND_JS}</script>`), 'text/html; charset=utf-8',
   { 'content-security-policy': `default-src 'none'; script-src ${cspHash(SEND_JS)}; connect-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'` });
+}
+function receivePage(res, mode) {
+  const collect = mode === 'collect';
+  send(res, 200, page(collect ? 'Collect a secret' : 'Receive a secret', `<h1>${collect ? 'Collect your secret' : 'Receive a secret'}</h1>
+${collect ? '<p>This page checks for the secret you requested and decrypts it here, in your browser. It can be shown once.</p>' : `<p>Ask someone for a password, API key or token without it passing through chats or email. Your browser makes the key and keeps it: not us, not your AI.</p>
+<ol class="steps"><li id="s1" class="on">Say what you need</li><li id="s2">Give your AI one message</li><li id="s3">Send the link, then collect</li></ol>
+<form id="f"><label for="lbl">1. What are you asking for? (the sender sees this)</label><input id="lbl" maxlength="80" placeholder="e.g. Staging database password">
+<label for="ttl">The request link expires after</label><select id="ttl"><option value="1">1 hour</option><option value="24" selected>24 hours</option><option value="72">3 days</option><option value="168">7 days</option></select>
+<button id="go" type="button">Continue</button></form>
+<div id="ask" hidden><label>2. Copy this message and paste it to your AI</label><p class="small">Your AI sets up the request on Qatom for ${PRICE.request} USD-TDN; your app may ask you to approve that. Keep this tab open: the next step appears here by itself.</p><div class="box"><code id="m"></code></div><button id="cm" type="button">Copy message</button></div>
+<div id="links" hidden><label>3a. Send this link to the person who has the secret</label><div class="box"><code id="sl"></code></div><button id="csl" type="button">Copy link to send</button>
+<p class="small">They open it, paste the secret and press Send. Their browser encrypts it with your key.</p>
+<label>3b. Keep this collect link for yourself</label><div class="box"><code id="ml"></code></div><button id="cml" type="button" class="sec">Copy my collect link</button>
+<p class="small">Don't share it. This page collects the secret while it stays open; if you close it, open your collect link later instead.</p></div>`}
+<div id="wait" hidden><p id="wst" role="status"><span id="spin">Waiting for the sender... (checking every few seconds)</span></p></div>
+<div id="got" hidden><label for="out">Your secret</label><textarea id="out" readonly spellcheck="false"></textarea><p id="note" class="small" hidden></p>
+<button id="cs" type="button">Copy to clipboard</button> <button id="clr" type="button" class="sec">Clear from screen</button>
+<p class="small">It has now been deleted from the server. Copy it now: it cannot be shown again.</p></div>
+<p id="st" role="status"></p><input type="hidden" id="mode" value="${collect ? 'collect' : 'receive'}">
+<p class="small"><a href="/security">How this works and what we can and cannot see</a>.</p><script>${RECV_JS}</script>`), 'text/html; charset=utf-8',
+  { 'content-security-policy': `default-src 'none'; script-src ${cspHash(RECV_JS)}; connect-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'` });
+}
+async function receivePickup(req, res, ref) {
+  if (await limited(`recv:${clientIp(req)}`, 120, 60)) return err(res, 429, 'receive', 'slow_down', 'Too many checks.', 'Wait a minute.');
+  const raw = await store.getdel(`sse:recv:${sha(ref)}`); // handed over once
+  if (!raw) return send(res, 200, { ok: false, item: 'secure-secret-receive', result: { status: 'waiting' } });
+  send(res, 200, { ok: true, item: 'secure-secret-receive', result: { status: 'ready', ...JSON.parse(raw) } });
 }
 function homePage(res) {
   send(res, 200, page('One-time secret links', `<h1>Share secrets safely, once</h1><p>Passwords, API keys and tokens, sent as a link that opens once and then deletes itself. Recipients need only a browser: no account, no payment.</p>
-<p><a class="btn" href="/send">Send a secret</a></p>
-<p><strong>Need someone to send you a secret?</strong> Ask your AI: <em>"Use Secure Secrets Exchange on Qatom to request a secret from [name]."</em> You get a link to forward; they paste the secret into it.</p>
+<p><a class="btn" href="/send">Send a secret</a></p><p class="small">Send: you type it here, your AI buys the link, and you get a one-time link to pass on.</p>
+<p><a class="btn" href="/receive">Receive a secret</a></p><p class="small">Receive: you get a link to forward to the person who has the secret. They paste it in; you collect it in your browser.</p>
 <p class="small">Each link costs ${PRICE.create} USD-TDN, paid by your AI on <a href="https://qatom.ai">Qatom</a>. Opening one is free. <a href="/security">Security</a> · <a href="/llms.txt">For AI agents</a></p>`), 'text/html; charset=utf-8',
   { 'content-security-policy': `default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'` });
 }
@@ -681,6 +803,7 @@ function integrity() {
     viewer_script_sha256: hexHash(VIEWER_JS), viewer_script_csp: cspHash(VIEWER_JS),
     sender_script_sha256: hexHash(SENDER_JS), sender_script_csp: cspHash(SENDER_JS),
     send_page_script_sha256: hexHash(SEND_JS), send_page_script_csp: cspHash(SEND_JS),
+    receive_page_script_sha256: hexHash(RECV_JS), receive_page_script_csp: cspHash(RECV_JS),
     core_version: CORE_VERSION, gateway_source: SOURCE_URL, core_source: CORE_SOURCE_URL,
   };
 }
@@ -709,7 +832,7 @@ function securityPage(res) {
 <ul>
 <li>Open a link twice. The second time it is gone. A request link accepts one submission, and a second retrieve says <code>already_retrieved</code>.</li>
 <li>Read the browser code. The viewer page and the sender page each run one inline script. Its SHA-256 is pinned in the page's Content-Security-Policy header, so the browser refuses any other script. Compare the hashes below with the published source.<br>
-Viewer script: <code>${i.viewer_script_sha256}</code><br>Sender script: <code>${i.sender_script_sha256}</code><br>Send page script: <code>${i.send_page_script_sha256}</code></li>
+Viewer script: <code>${i.viewer_script_sha256}</code><br>Sender script: <code>${i.sender_script_sha256}</code><br>Send page script: <code>${i.send_page_script_sha256}</code><br>Receive and collect page script: <code>${i.receive_page_script_sha256}</code></li>
 <li>Read the code: gateway <a href="${i.gateway_source}">${esc(i.gateway_source.replace('https://', ''))}</a>. The secrets core is the open-source project at <a href="${i.core_source}">${esc(i.core_source.replace('https://', ''))}</a> (MIT), version <code>${esc(i.core_version)}</code>.</li>
 <li>Machine-readable: <a href="/status">/status</a>, <a href="/llms.txt">/llms.txt</a> (End-to-end mode and Security sections), <a href="/.well-known/security.txt">security.txt</a>.</li>
 </ul>
@@ -751,6 +874,8 @@ const server = http.createServer(async (req, res) => {
     if ((m = path.match(/^\/in\/([A-Za-z0-9_-]{32})$/))) return await senderPage(req, res, m[1]);
     if ((m = path.match(/^\/v\/([A-Za-z0-9_-]{32})$/)) && req.method === 'GET') return viewerPage(res);
     if (path === '/send' && req.method === 'GET') return sendPage(res);
+    if ((path === '/receive' || path === '/collect') && req.method === 'GET') return receivePage(res, path.slice(1));
+    if ((m = path.match(/^\/api\/receive\/([A-Za-z0-9_-]{16,40})$/)) && req.method === 'GET') return await receivePickup(req, res, m[1]);
     if ((m = path.match(/^\/api\/send\/([A-Za-z0-9_-]{16,40})$/)) && req.method === 'GET') return await sendPickup(req, res, m[1]);
     if (/^\/api\/e2e\/(reveal|receipt)\/[A-Za-z0-9_-]{32}$/.test(path)) {
       // Open to any origin so the in-chat app (MCP App) can reveal and check receipts. Both are keyed by an
