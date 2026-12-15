@@ -2,7 +2,7 @@
 
 A second, optional MCP connector that shows Secure Secrets Exchange as cards inside AI apps that support MCP Apps (Claude, ChatGPT, Hermes and others). It is temporary: when Qatom serves MCP Apps itself, the cards move there and this second connection goes away.
 
-**Connector URL:** `https://sse-mcp.agentkepler.tech/mcp` (no sign-in). Payments stay on the Qatom master MCP (`https://mcp.m.todaq.net`).
+**Connector URL:** `https://sse-mcp.agentkepler.tech/mcp` (no sign-in). Payments stay on the Qatom master MCP (`https://mcp.m.todaq.net/mcp`).
 
 ## Why
 
