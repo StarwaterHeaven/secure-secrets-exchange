@@ -19,6 +19,7 @@ const ENC_KEY = crypto.createHash('sha256').update(env.GATEWAY_KEY || '').digest
 const PRICE = { create: '0.030', request: '0.030', retrieve: '0.000' };
 const ITEM_IDS = { create: env.ITEM_ID_CREATE || '', request: env.ITEM_ID_REQUEST || '', retrieve: env.ITEM_ID_RETRIEVE || '', feedback: env.ITEM_ID_FEEDBACK || '' };
 const MAX_PAYLOAD = 10000;
+const REF_RE = /^[A-Za-z0-9_-]{16,40}$/;
 const MODES = ['sealed', 'standard']; // end-to-end is detected from the payload prefix, not chosen
 const TTL_MIN = 1, TTL_MAX = 168, TTL_DEFAULT = 168;
 const NAME = 'Secure Secrets Exchange';
@@ -118,6 +119,52 @@ const SENDER_JS = String.raw`(function () {
     done = true; f.submit();
   });
 })();`;
+const SEND_JS = String.raw`(function () {
+  var P = 'sse-e2e-v1.';
+  function bu(a) { var s = ''; for (var i = 0; i < a.length; i++) s += String.fromCharCode(a[i]); return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); }
+  function $(i) { return document.getElementById(i); }
+  function copy(text, btn, box) {
+    function done() { btn.textContent = 'Copied'; setTimeout(function () { btn.textContent = 'Copy again'; }, 2500); }
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(done, sel); else sel();
+    function sel() { var r = document.createRange(); r.selectNodeContents(box); var s = getSelection(); s.removeAllRanges(); s.addRange(r); btn.textContent = 'Selected: press Ctrl/Cmd+C'; }
+  }
+  var key = null, ref = null, tries = 0;
+  $('go').onclick = async function () {
+    var t = $('s').value;
+    if (!t.trim()) { $('st').textContent = 'Type the secret first.'; return; }
+    if (!(window.crypto && crypto.subtle)) { $('st').textContent = 'This browser cannot encrypt (no WebCrypto). Try a current browser.'; return; }
+    $('go').disabled = true;
+    var raw = crypto.getRandomValues(new Uint8Array(32)), iv = crypto.getRandomValues(new Uint8Array(12));
+    var k = await crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt']);
+    var c = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv: iv }, k, new TextEncoder().encode(t)));
+    var o = new Uint8Array(12 + c.length); o.set(iv); o.set(c, 12);
+    key = bu(raw); ref = bu(crypto.getRandomValues(new Uint8Array(18)));
+    var ttl = Number($('ttl').value) || 24, payload = P + bu(o);
+    $('s').value = ''; t = null; $('f').hidden = true;
+    var msg = 'Buy "Secure Secrets Exchange: create" (Qatom catalog item 199) with agent_checkout on the Qatom master MCP (https://mcp.m.todaq.net), arguments {"payload": "' + payload + '", "ttl_hours": ' + ttl + ', "ref": "' + ref + '"}. That is all: my browser page picks up the link by itself. The secret and its key stay in my browser; do not ask me for them.';
+    $('m').textContent = msg; $('ask').hidden = false; step(2);
+    window.onbeforeunload = function () { return 'Your link is not ready yet. Leaving loses its key.'; };
+    $('cm').onclick = function () { copy(msg, $('cm'), $('m')); };
+    $('st').textContent = 'Encrypted in this browser. Waiting for your AI to buy the link...';
+    poll();
+  };
+  async function poll() {
+    if (tries++ > 600) { window.onbeforeunload = null; $('st').textContent = 'Stopped waiting after 30 minutes. Reload the page to start again.'; return; }
+    if (tries === 40) $('st').textContent = 'Still waiting. Did your AI get the message? It needs to be connected to Qatom (https://mcp.m.todaq.net) to buy the link.';
+    try {
+      var r = await fetch('/api/send/' + ref, { cache: 'no-store' }), j = await r.json();
+      if (j.ok && j.result && j.result.share_url_base) return done(j.result);
+    } catch (e) {}
+    setTimeout(poll, 3000);
+  }
+  function step(n) { for (var i = 1; i <= 3; i++) $('s' + i).className = i < n ? 'done' : i === n ? 'on' : ''; }
+  function done(d) {
+    var link = d.share_url_base + '#' + key; key = null; window.onbeforeunload = null;
+    $('ask').hidden = true; $('res').hidden = false; $('lk').textContent = link; step(3);
+    $('cl').onclick = function () { copy(link, $('cl'), $('lk')); };
+    $('st').textContent = '';
+  }
+})();`;
 const cspHash = (js) => `'sha256-${crypto.createHash('sha256').update(js, 'utf8').digest('base64')}'`;
 const hexHash = (s) => crypto.createHash('sha256').update(s, 'utf8').digest('hex');
 
@@ -211,10 +258,14 @@ function paidOk(req) { return FULFIL && same(req.headers['authorization'] || '',
 async function toolCreate(req, res, url) {
   const item = 'create';
   const p = await inputs(req, url);
-  const extra = onlyKeys(p, ['payload', 'ttl_hours', 'passphrase', 'mode']);
-  if (extra.length) return err(res, 400, item, 'unknown_parameter', `Unknown input: ${extra.join(', ')}.`, 'Send only payload, ttl_hours, passphrase and mode.', { accepts: ['payload', 'ttl_hours', 'passphrase', 'mode'] });
+  const extra = onlyKeys(p, ['payload', 'ttl_hours', 'passphrase', 'mode', 'ref']);
+  if (extra.length) return err(res, 400, item, 'unknown_parameter', `Unknown input: ${extra.join(', ')}.`, 'Send only payload, ttl_hours, passphrase, mode and ref.', { accepts: ['payload', 'ttl_hours', 'passphrase', 'mode', 'ref'] });
   const payload = typeof p.payload === 'string' ? p.payload : '';
   if (!payload.trim()) return err(res, 400, item, 'payload_required', 'payload is required: the secret text to share.', 'Call again with payload.');
+  if (p.ref !== undefined && p.ref !== null && p.ref !== '') {
+    if (typeof p.ref !== 'string' || !REF_RE.test(p.ref)) return err(res, 400, item, 'bad_value', 'ref must be 16 to 40 letters, digits, - or _.', `Copy ref exactly from the ${PUBLIC_ORIGIN}/send page.`);
+    if (!isE2E(payload)) return err(res, 400, item, 'bad_value', 'ref is only for end-to-end payloads from the send page.', 'Send the payload exactly as the send page gave it, or leave ref out.');
+  }
   const mode = p.mode === undefined || p.mode === null || p.mode === '' ? null : String(p.mode);
   if (mode !== null && !MODES.includes(mode)) return err(res, 400, item, 'bad_value', `mode must be one of: ${MODES.join(', ')}.`, 'Leave mode out to encrypt by default; send "standard" only to opt out.', { accepts: [{ input: 'mode', values: MODES }] });
   if (isE2E(payload)) {
@@ -317,7 +368,7 @@ function page(title, inner) {
 <style>:root{--fg:#0f1d1c;--mut:#4b5b59;--line:#d7e0df;--acc:#0e6b62;--bg:#fff}@media(prefers-color-scheme:dark){:root{--fg:#e8efee;--mut:#9fb0ae;--line:#2b3a39;--acc:#4fbfb2;--bg:#0f1514}}
 body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,-apple-system,Segoe UI,sans-serif}main{max-width:560px;margin:0 auto;padding:40px 16px}
 h1{font-size:1.4rem;margin:0 0 8px}p{color:var(--mut)}label{display:block;font-weight:600;margin:16px 0 6px}textarea,input{width:100%;box-sizing:border-box;border:1px solid var(--line);border-radius:10px;padding:12px;font:inherit;background:transparent;color:inherit}
-textarea{min-height:140px;font-family:ui-monospace,Menlo,monospace}button{margin-top:18px;background:var(--acc);color:#fff;border:0;border-radius:10px;padding:12px 18px;font:inherit;font-weight:600;cursor:pointer}button.sec{background:transparent;color:var(--acc);border:1px solid var(--line)}.brand{font-size:.85rem;color:var(--mut);margin-bottom:24px}.ok{border:1px solid var(--line);border-radius:12px;padding:16px}.small{font-size:.85rem}a{color:var(--acc)}table{border-collapse:collapse;width:100%;font-size:.92rem}td,th{border-top:1px solid var(--line);padding:8px 6px;text-align:left;vertical-align:top}code{font-family:ui-monospace,Menlo,monospace;font-size:.85em;word-break:break-all}</style></head>
+textarea{min-height:140px;font-family:ui-monospace,Menlo,monospace}button{margin-top:18px;background:var(--acc);color:#fff;border:0;border-radius:10px;padding:12px 18px;font:inherit;font-weight:600;cursor:pointer}button.sec{background:transparent;color:var(--acc);border:1px solid var(--line)}.brand{font-size:.85rem;color:var(--mut);margin-bottom:24px}.ok{border:1px solid var(--line);border-radius:12px;padding:16px}.small{font-size:.85rem}.steps{display:flex;gap:6px;list-style:none;padding:0;margin:16px 0;font-size:.85rem}.steps li{flex:1;border-top:3px solid var(--line);padding-top:6px;color:var(--mut)}.steps li.on{border-color:var(--acc);color:var(--fg);font-weight:600}.steps li.done{border-color:var(--acc)}.box{border:1px solid var(--line);border-radius:10px;padding:12px;max-height:160px;overflow:auto}select{width:100%;border:1px solid var(--line);border-radius:10px;padding:10px;font:inherit;background:transparent;color:inherit}a.btn{display:inline-block;background:var(--acc);color:#fff;border-radius:10px;padding:12px 18px;font-weight:600;text-decoration:none}a{color:var(--acc)}table{border-collapse:collapse;width:100%;font-size:.92rem}td,th{border-top:1px solid var(--line);padding:8px 6px;text-align:left;vertical-align:top}code{font-family:ui-monospace,Menlo,monospace;font-size:.85em;word-break:break-all}</style></head>
 <body><main><div class="brand">${NAME}</div>${inner}</main></body></html>`;
 }
 async function senderPage(req, res, token) {
@@ -373,7 +424,7 @@ function status(res) {
     result: {
       up: true,
       tools: {
-        create: { price_usd_tdn: PRICE.create, inputs: { payload: `string, required: the secret (up to ${MAX_PAYLOAD} characters) or an end-to-end ciphertext starting "${E2E_PREFIX}" (up to ${E2E_MAX})`, ttl_hours: `integer ${TTL_MIN}-${TTL_MAX}, default ${TTL_DEFAULT}`, mode: 'optional: leave out for the default (sealed); "standard" opts out', passphrase: 'string, optional, up to 128 characters, standard mode only (sending one opts out)' }, returns: 'share_url (one view, browser only, key after #), receipt_url, expires_at; in end-to-end mode share_url_base to which you append your #key' },
+        create: { price_usd_tdn: PRICE.create, inputs: { payload: `string, required: the secret (up to ${MAX_PAYLOAD} characters) or an end-to-end ciphertext starting "${E2E_PREFIX}" (up to ${E2E_MAX})`, ttl_hours: `integer ${TTL_MIN}-${TTL_MAX}, default ${TTL_DEFAULT}`, mode: 'optional: leave out for the default (sealed); "standard" opts out', ref: `optional, from the browser send page ${PUBLIC_ORIGIN}/send (end-to-end payloads only)`, passphrase: 'string, optional, up to 128 characters, standard mode only (sending one opts out)' }, returns: 'share_url (one view, browser only, key after #), receipt_url, expires_at; in end-to-end mode share_url_base to which you append your #key' },
         request: { price_usd_tdn: PRICE.request, inputs: { ttl_hours: `integer ${TTL_MIN}-${TTL_MAX}, default ${TTL_DEFAULT}`, label: 'string, optional, shown to the sender, up to 80 characters' }, returns: 'request_url for the sender, request_handle for you, expires_at' },
         retrieve: { price_usd_tdn: PRICE.retrieve, inputs: { request_handle: 'string, required, REQ-...' }, returns: 'status waiting | delivered (payload once, then deleted)', direct_url: `${PUBLIC_ORIGIN}/api/retrieve` },
       },
@@ -393,13 +444,20 @@ function llms(res) {
 
 Generated: ${nowIso()}. This file is generated by the service.
 
+## Start here: which path to take
+
+- A person wants to send a secret: do NOT ask them to paste it into the chat. If this chat shows MCP Apps and the in-chat connector is added, call sse_send_secret. Otherwise give them ${PUBLIC_ORIGIN}/send and say: "Type the secret there, then paste me the message it gives you." Buy create with exactly the arguments in that message. The page shows them the finished link; you never see the secret or the key.
+- You (the agent) hold a secret to hand over: if you can run code, use end-to-end mode below. If not, send it as payload; it is sealed by default.
+- A person needs to receive a secret from someone: buy request, give them request_url to forward to the sender, and keep request_handle to collect it for free.
+- Opening a link costs nothing and needs only a browser.
+
 ## How to call
 
 From the Qatom master MCP (https://mcp.m.todaq.net): \`catalog_search\` for "Secure Secrets Exchange", then \`agent_checkout\` with the item id and the arguments below. Agents pay from their own agent wallet this way. Don't use \`guest_checkout\`: it only makes a payment link for a person, and nothing is created until they pay.
 
 | Tool | Price (USD-TDN) | Inputs | Returns |
 |---|---|---|---|
-| Secure Secrets Exchange: create${ids('create')} | ${PRICE.create} | payload (required: the secret, or an end-to-end ciphertext), ttl_hours (1-168, default 168), mode (optional: "standard" opts out of default encryption), passphrase (optional, standard mode only) | share_url (one view, key after #), receipt_url, expires_at; end-to-end: share_url_base + your #key |
+| Secure Secrets Exchange: create${ids('create')} | ${PRICE.create} | payload (required: the secret, or an end-to-end ciphertext), ttl_hours (1-168, default 168), mode (optional: "standard" opts out of default encryption), passphrase (optional, standard mode only), ref (optional: from the /send page) | share_url (one view, key after #), receipt_url, expires_at; end-to-end: share_url_base + your #key |
 | Secure Secrets Exchange: request${ids('request')} | ${PRICE.request} | ttl_hours (1-168, default 168), label (optional, shown to the sender) | request_url (for the sender), request_handle (for you), expires_at |
 | Secure Secrets Exchange: retrieve${ids('retrieve')} | free | request_handle (required) | status waiting, or delivered with payload (once, then deleted) |
 | Secure Secrets Exchange: feedback${ids('feedback')} | free | message (required), from_email, subject_ref | a reference id |
@@ -450,7 +508,7 @@ If you cannot run code and the human's app shows MCP Apps, use the in-chat app b
 ## Security
 
 - Who sees what, how it is stored and deleted, and what is logged: ${PUBLIC_ORIGIN}/security
-- The browser pages each run one inline script whose SHA-256 is pinned in the page's Content-Security-Policy. Current hashes: viewer ${hexHash(VIEWER_JS)}, sender ${hexHash(SENDER_JS)}. Also at ${PUBLIC_ORIGIN}/status. Check that they match the published source.
+- The browser pages each run one inline script whose SHA-256 is pinned in the page's Content-Security-Policy. Current hashes: viewer ${hexHash(VIEWER_JS)}, sender ${hexHash(SENDER_JS)}, send page ${hexHash(SEND_JS)}. Also at ${PUBLIC_ORIGIN}/status. Check that they match the published source.
 - Gateway source: ${SOURCE_URL}. Secrets core: ${CORE_SOURCE_URL} (MIT), version ${CORE_VERSION}.
 - Report a problem: ${PUBLIC_ORIGIN}/.well-known/security.txt
 
@@ -461,6 +519,10 @@ Every answer has ok, item, answer_type, as_of, inputs (secrets are never echoed)
 - mode: bad_value (400) for an unknown mode, a passphrase with mode "sealed", or mode "standard" with an end-to-end ciphertext
 - end-to-end: bad_value (400) for a malformed ciphertext or a passphrase; the viewer's reveal call returns not_available (404) once opened, burned or expired
 - handle_required (400), not_found_or_expired and already_retrieved (200 with ok: false and result.status set, so agents see the reason), slow_down (429), internal_error (500/502)
+
+## Browser send page (end-to-end, no MCP app needed)
+
+For a person whose AI is connected to Qatom but cannot show in-chat apps: send them to ${PUBLIC_ORIGIN}/send. They type the secret there; their browser encrypts it (sse-e2e-v1) and keeps the key. The page shows a message for you with the ciphertext and a ref. Buy create with {"payload": <ciphertext>, "ttl_hours": <n>, "ref": <ref>} exactly as given. The page then picks up the link base from this service by itself (GET /api/send/<ref>, kept 2 hours, no key) and shows the person the full link with the key added. You never see the secret or the key, and you need no second connector.
 
 ## In-chat app (MCP App)
 
@@ -537,9 +599,11 @@ async function createE2E(res, p, payload) {
   const id = rand(24), rtoken = rand(24), sec = ttl.value * 3600, expires = isoIn(sec);
   await store.set(`sse:e2e:${sha(id)}`, JSON.stringify({ ct: payload, expires_at: expires }), sec);
   await store.set(`sse:e2er:${sha(rtoken)}`, JSON.stringify({ h: sha(id), expires_at: expires }), sec + 7 * 86400);
+  // From the browser send page: let the page pick up the link base. It holds no key; the key is only in that page.
+  if (typeof p.ref === 'string' && p.ref) await store.setnx(`sse:send:${sha(p.ref)}`, JSON.stringify({ share_url_base: `${PUBLIC_ORIGIN}/v/${id}`, receipt_url: `${PUBLIC_ORIGIN}/api/e2e/receipt/${rtoken}`, expires_at: expires }), 2 * 3600);
   send(res, 200, {
     ok: true, item: 'secure-secret-create', answer_type: 'action', as_of: nowIso(),
-    inputs: { payload: `[end-to-end ciphertext, ${payload.length} characters, not echoed]`, ...(p.ttl_hours !== undefined ? { ttl_hours: ttl.value } : {}) },
+    inputs: { ...(p.ref ? { ref: p.ref } : {}), payload: `[end-to-end ciphertext, ${payload.length} characters, not echoed]`, ...(p.ttl_hours !== undefined ? { ttl_hours: ttl.value } : {}) },
     defaulted_inputs: ttl.defaulted ? { ttl_hours: { value: TTL_DEFAULT, source: 'default' } } : {},
     result: {
       mode: 'e2e',
@@ -554,6 +618,32 @@ async function createE2E(res, p, payload) {
     next_steps: [{ action: 'Send share_url_base + "#" + your key to the recipient.' }, { action: 'GET receipt_url to see whether it was viewed; POST {"action":"burn"} to it to delete it early.' }],
     disclaimer: 'Anyone holding the full link (with the key) can view the secret once. Keep the key out of logs and send the link only to the intended recipient.',
   });
+}
+function sendPage(res) {
+  send(res, 200, page('Send a secret', `<h1>Send a secret</h1><p>Share a password, API key or token as a link that opens once and then deletes itself. Your browser encrypts it here, and the key never leaves this page: not to us, not to your AI.</p>
+<ol class="steps"><li id="s1" class="on">Type the secret</li><li id="s2">Give your AI one message</li><li id="s3">Copy your link</li></ol>
+<form id="f" onsubmit="return false"><label for="s">1. Your secret</label><textarea id="s" spellcheck="false" autocomplete="off" maxlength="${MAX_PAYLOAD}" placeholder="Paste the password, key or token"></textarea>
+<label for="ttl">Delete it if nobody opens it within</label><select id="ttl"><option value="1">1 hour</option><option value="24" selected>24 hours</option><option value="72">3 days</option><option value="168">7 days</option></select>
+<button id="go" type="button">Encrypt</button></form>
+<div id="ask" hidden><label>2. Copy this message and paste it to your AI</label><p class="small">It holds only the encrypted copy. Your AI buys the link on Qatom for ${PRICE.create} USD-TDN; your app may ask you to approve that. Keep this tab open: the link appears here by itself.</p><div class="box"><code id="m"></code></div><button id="cm" type="button">Copy message</button></div>
+<div id="res" hidden><label>3. Your one-time link</label><div class="box"><code id="lk"></code></div><button id="cl" type="button">Copy link</button>
+<p class="small">Send it to your recipient. They open it in any browser and press Reveal; it works once, then the secret is gone. You can close this tab.</p></div>
+<p id="st" role="status"></p>
+<p class="small">No AI connected to Qatom? Ask the person who needs the secret to send you a request link instead: you paste the secret into it, nothing else. <a href="/security">How this works and what we can and cannot see</a>.</p><script>${SEND_JS}</script>`), 'text/html; charset=utf-8',
+  { 'content-security-policy': `default-src 'none'; script-src ${cspHash(SEND_JS)}; connect-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'` });
+}
+function homePage(res) {
+  send(res, 200, page('One-time secret links', `<h1>Share secrets safely, once</h1><p>Passwords, API keys and tokens, sent as a link that opens once and then deletes itself. Recipients need only a browser: no account, no payment.</p>
+<p><a class="btn" href="/send">Send a secret</a></p>
+<p><strong>Need someone to send you a secret?</strong> Ask your AI: <em>"Use Secure Secrets Exchange on Qatom to request a secret from [name]."</em> You get a link to forward; they paste the secret into it.</p>
+<p class="small">Each link costs ${PRICE.create} USD-TDN, paid by your AI on <a href="https://qatom.ai">Qatom</a>. Opening one is free. <a href="/security">Security</a> · <a href="/llms.txt">For AI agents</a></p>`), 'text/html; charset=utf-8',
+  { 'content-security-policy': `default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'` });
+}
+async function sendPickup(req, res, ref) {
+  if (await limited(`send:${clientIp(req)}`, 120, 60)) return err(res, 429, 'send', 'slow_down', 'Too many checks.', 'Wait a minute.');
+  const raw = await store.get(`sse:send:${sha(ref)}`);
+  if (!raw) return send(res, 200, { ok: false, item: 'secure-secret-send', result: { status: 'waiting' } });
+  send(res, 200, { ok: true, item: 'secure-secret-send', result: { status: 'ready', ...JSON.parse(raw) } });
 }
 function viewerPage(res) {
   send(res, 200, page('Secret', `<h1>Someone sent you a secret</h1><p>It is end-to-end encrypted. Your browser will download the encrypted copy and decrypt it here with the key in this link. It can be opened once; after that it is gone.</p>
@@ -590,6 +680,7 @@ function integrity() {
   return {
     viewer_script_sha256: hexHash(VIEWER_JS), viewer_script_csp: cspHash(VIEWER_JS),
     sender_script_sha256: hexHash(SENDER_JS), sender_script_csp: cspHash(SENDER_JS),
+    send_page_script_sha256: hexHash(SEND_JS), send_page_script_csp: cspHash(SEND_JS),
     core_version: CORE_VERSION, gateway_source: SOURCE_URL, core_source: CORE_SOURCE_URL,
   };
 }
@@ -618,7 +709,7 @@ function securityPage(res) {
 <ul>
 <li>Open a link twice. The second time it is gone. A request link accepts one submission, and a second retrieve says <code>already_retrieved</code>.</li>
 <li>Read the browser code. The viewer page and the sender page each run one inline script. Its SHA-256 is pinned in the page's Content-Security-Policy header, so the browser refuses any other script. Compare the hashes below with the published source.<br>
-Viewer script: <code>${i.viewer_script_sha256}</code><br>Sender script: <code>${i.sender_script_sha256}</code></li>
+Viewer script: <code>${i.viewer_script_sha256}</code><br>Sender script: <code>${i.sender_script_sha256}</code><br>Send page script: <code>${i.send_page_script_sha256}</code></li>
 <li>Read the code: gateway <a href="${i.gateway_source}">${esc(i.gateway_source.replace('https://', ''))}</a>. The secrets core is the open-source project at <a href="${i.core_source}">${esc(i.core_source.replace('https://', ''))}</a> (MIT), version <code>${esc(i.core_version)}</code>.</li>
 <li>Machine-readable: <a href="/status">/status</a>, <a href="/llms.txt">/llms.txt</a> (End-to-end mode and Security sections), <a href="/.well-known/security.txt">security.txt</a>.</li>
 </ul>
@@ -649,7 +740,8 @@ const server = http.createServer(async (req, res) => {
   const path = url.pathname;
   try {
     if (path === '/status' && req.method === 'GET') return status(res);
-    if ((path === '/' || path === '/security') && req.method === 'GET') return securityPage(res);
+    if (path === '/' && req.method === 'GET') return homePage(res);
+    if (path === '/security' && req.method === 'GET') return securityPage(res);
     if (path === '/.well-known/security.txt' && req.method === 'GET') return securityTxt(res);
     if (path === '/llms.txt' && req.method === 'GET') return llms(res);
     if (path === '/api/retrieve' && (req.method === 'POST' || req.method === 'GET')) return await toolRetrieve(req, res, url);
@@ -658,6 +750,8 @@ const server = http.createServer(async (req, res) => {
     let m;
     if ((m = path.match(/^\/in\/([A-Za-z0-9_-]{32})$/))) return await senderPage(req, res, m[1]);
     if ((m = path.match(/^\/v\/([A-Za-z0-9_-]{32})$/)) && req.method === 'GET') return viewerPage(res);
+    if (path === '/send' && req.method === 'GET') return sendPage(res);
+    if ((m = path.match(/^\/api\/send\/([A-Za-z0-9_-]{16,40})$/)) && req.method === 'GET') return await sendPickup(req, res, m[1]);
     if (/^\/api\/e2e\/(reveal|receipt)\/[A-Za-z0-9_-]{32}$/.test(path)) {
       // Open to any origin so the in-chat app (MCP App) can reveal and check receipts. Both are keyed by an
       // unguessable id, carry no cookies, and the reveal still returns ciphertext only.

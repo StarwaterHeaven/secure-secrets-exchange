@@ -67,6 +67,22 @@ try {
     r = await post(`/paid/${SP}/create`, { payload: 'x', mode: 'loud' }, auth); assert.equal((await r.json()).error.code, 'bad_value'); ok('unknown mode refused');
     r = await post(`/paid/${SP}/create`, { payload: 'sse-e2e-v1.' + Buffer.alloc(40, 1).toString('base64url'), mode: 'standard' }, auth); assert.equal(r.status, 400); ok('standard + e2e ciphertext refused');
   }
+  // ---------- browser send page ----------
+  {
+    const nc = await import('node:crypto');
+    r = await fetch(`${B}/send`); const html = await r.text(); const m = html.match(/<script>([\s\S]*)<\/script>/);
+    const h = "'sha256-" + nc.createHash('sha256').update(m[1], 'utf8').digest('base64') + "'";
+    assert.equal(r.status, 200); assert.ok(r.headers.get('content-security-policy').includes(h)); ok('send page: 200, CSP pins its script');
+    new Function(m[1]); ok('send page script parses');
+    const ref = 'refABCDEFGHIJKLMNOPQRS12';
+    r = await fetch(`${B}/api/send/${ref}`); j = await r.json(); assert.equal(j.result.status, 'waiting'); ok('send pickup waiting before purchase');
+    const ct = 'sse-e2e-v1.' + Buffer.alloc(40, 7).toString('base64url');
+    r = await post(`/paid/${SP}/create`, { payload: ct, ttl_hours: 2, ref }, auth); j = await r.json(); assert.equal(j.result.mode, 'e2e');
+    r = await fetch(`${B}/api/send/${ref}`); const pk = await r.json(); assert.equal(pk.result.share_url_base, j.result.share_url_base); assert.ok(!JSON.stringify(pk).includes('#')); ok('create with ref: send page picks up the link base, no key');
+    r = await post(`/paid/${SP}/create`, { payload: 'plain', ref }, auth); assert.equal(r.status, 400); ok('ref refused with a plain-text payload');
+    r = await post(`/paid/${SP}/create`, { payload: ct, ref: 'short' }, auth); assert.equal(r.status, 400); ok('malformed ref refused');
+    r = await fetch(`${B}/status`); j = await r.json(); assert.ok(j.result.security.send_page_script_csp.includes(h.slice(1, -1).slice(0, 20))); ok('status lists the send page script hash');
+  }
   // ---------- end-to-end mode ----------
   const { webcrypto } = await import('node:crypto');
   const b64u = (b) => Buffer.from(b).toString('base64url');
