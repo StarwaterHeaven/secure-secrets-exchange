@@ -77,6 +77,7 @@ const VIEWER_JS = String.raw`(function () {
   var P = 'sse-e2e-v1.';
   function ub(s) { s = s.replace(/-/g, '+').replace(/_/g, '/'); while (s.length % 4) s += '='; var b = atob(s), a = new Uint8Array(b.length); for (var i = 0; i < b.length; i++) a[i] = b.charCodeAt(i); return a; }
   var key = location.hash.slice(1), id = location.pathname.split('/').pop();
+  function cta() { var c = document.getElementById('cta'); if (c) c.hidden = false; }
   var st = document.getElementById('st'), go = document.getElementById('go'), out = document.getElementById('out');
   var cp = document.getElementById('copy'), hide = document.getElementById('hide'), acts = document.getElementById('acts');
   cp.onclick = async function () {
@@ -91,14 +92,14 @@ const VIEWER_JS = String.raw`(function () {
     go.disabled = true; st.textContent = 'Opening...';
     try {
       var r = await fetch('/api/e2e/reveal/' + id, { method: 'POST' }), j = await r.json();
-      if (!r.ok || !j.ok) { st.textContent = (j.error && j.error.message) || 'This secret is no longer available.'; return; }
+      if (!r.ok || !j.ok) { st.textContent = (j.error && j.error.message) || 'This secret is no longer available.'; cta(); return; }
       var ct = j.result.ciphertext; if (ct.indexOf(P) !== 0) throw new Error('format');
       var raw = ub(ct.slice(P.length));
       var k = await crypto.subtle.importKey('raw', ub(key), 'AES-GCM', false, ['decrypt']);
       var pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: raw.slice(0, 12) }, k, raw.slice(12));
       out.value = new TextDecoder().decode(pt); out.hidden = false; go.hidden = true; acts.hidden = false; cp.focus();
       history.replaceState(null, '', location.pathname);
-      st.textContent = 'Decrypted in your browser. The server only ever held the encrypted copy, and it has now been deleted. Copy the secret now: this page cannot show it again.';
+      st.textContent = 'Decrypted in your browser. The server only ever held the encrypted copy, and it has now been deleted. Copy the secret now: this page cannot show it again.'; cta();
     } catch (e) { st.textContent = 'Could not decrypt. The link may be incomplete or altered. The encrypted copy was deleted when it was opened.'; }
   };
 })();`;
@@ -458,7 +459,7 @@ function page(title, inner) {
 <style>:root{--fg:#0f1d1c;--mut:#4b5b59;--line:#d7e0df;--acc:#0e6b62;--bg:#fff}@media(prefers-color-scheme:dark){:root{--fg:#e8efee;--mut:#9fb0ae;--line:#2b3a39;--acc:#4fbfb2;--bg:#0f1514}}
 body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.5 system-ui,-apple-system,Segoe UI,sans-serif}main{max-width:560px;margin:0 auto;padding:40px 16px}
 h1{font-size:1.4rem;margin:0 0 8px}p{color:var(--mut)}label{display:block;font-weight:600;margin:16px 0 6px}textarea,input{width:100%;box-sizing:border-box;border:1px solid var(--line);border-radius:10px;padding:12px;font:inherit;background:transparent;color:inherit}
-textarea{min-height:140px;font-family:ui-monospace,Menlo,monospace}button{margin-top:18px;background:var(--acc);color:#fff;border:0;border-radius:10px;padding:12px 18px;font:inherit;font-weight:600;cursor:pointer}button.sec{background:transparent;color:var(--acc);border:1px solid var(--line)}.brand{font-size:.85rem;color:var(--mut);margin-bottom:24px}.ok{border:1px solid var(--line);border-radius:12px;padding:16px}.small{font-size:.85rem}.steps{display:flex;gap:6px;list-style:none;padding:0;margin:16px 0;font-size:.85rem}.steps li{flex:1;border-top:3px solid var(--line);padding-top:6px;color:var(--mut)}.steps li.on{border-color:var(--acc);color:var(--fg);font-weight:600}.steps li.done{border-color:var(--acc)}.box{border:1px solid var(--line);border-radius:10px;padding:12px;max-height:160px;overflow:auto}select{width:100%;border:1px solid var(--line);border-radius:10px;padding:10px;font:inherit;background:transparent;color:inherit}a.btn{display:inline-block;background:var(--acc);color:#fff;border-radius:10px;padding:12px 18px;font-weight:600;text-decoration:none}a{color:var(--acc)}table{border-collapse:collapse;width:100%;font-size:.92rem}td,th{border-top:1px solid var(--line);padding:8px 6px;text-align:left;vertical-align:top}code{font-family:ui-monospace,Menlo,monospace;font-size:.85em;word-break:break-all}</style></head>
+textarea{min-height:140px;font-family:ui-monospace,Menlo,monospace}button{margin-top:18px;background:var(--acc);color:#fff;border:0;border-radius:10px;padding:12px 18px;font:inherit;font-weight:600;cursor:pointer}button.sec{background:transparent;color:var(--acc);border:1px solid var(--line)}.brand{font-size:.85rem;color:var(--mut);margin-bottom:24px}.ok{border:1px solid var(--line);border-radius:12px;padding:16px}.small{font-size:.85rem}.steps{display:flex;gap:6px;list-style:none;padding:0;margin:16px 0;font-size:.85rem}.steps li{flex:1;border-top:3px solid var(--line);padding-top:6px;color:var(--mut)}.steps li.on{border-color:var(--acc);color:var(--fg);font-weight:600}.steps li.done{border-color:var(--acc)}.box{border:1px solid var(--line);border-radius:10px;padding:12px;max-height:160px;overflow:auto}select{width:100%;border:1px solid var(--line);border-radius:10px;padding:10px;font:inherit;background:transparent;color:inherit}a.btn.sec{background:transparent;color:var(--acc);border:1px solid var(--line)}.cta{margin-top:28px;border:1px solid var(--line);border-radius:12px;padding:4px 16px 8px}.cta a.btn{margin:4px 6px 4px 0}a.btn{display:inline-block;background:var(--acc);color:#fff;border-radius:10px;padding:12px 18px;font-weight:600;text-decoration:none}a{color:var(--acc)}table{border-collapse:collapse;width:100%;font-size:.92rem}td,th{border-top:1px solid var(--line);padding:8px 6px;text-align:left;vertical-align:top}code{font-family:ui-monospace,Menlo,monospace;font-size:.85em;word-break:break-all}</style></head>
 <body><main><div class="brand">${NAME}</div>${inner}</main></body></html>`;
 }
 async function senderPage(req, res, token) {
@@ -489,7 +490,7 @@ async function senderPage(req, res, token) {
     ? { v: 2, box: inboxSeal(JSON.stringify({ secret, note }), meta.pk) } // only the handle opens it
     : { ct: seal(secret), note }; // requests opened before v2 (server-held key)
   await store.set(reqKey, JSON.stringify({ status: 'delivered', ...sealed, label: meta.label, received_at: nowIso() }), left);
-  send(res, 200, page('Sent', '<div class="ok"><h1>Sent</h1><p>The person who asked can now collect it, once. Nothing else to do: you can close this page.</p></div>'), 'text/html; charset=utf-8');
+  send(res, 200, page('Sent', '<div class="ok"><h1>Sent</h1><p>The person who asked can now collect it, once. Nothing else to do: you can close this page.</p></div>' + CTA()), 'text/html; charset=utf-8');
 }
 
 // ---------- free storefront items ----------
@@ -767,11 +768,14 @@ async function sendPickup(req, res, ref) {
   if (!raw) return send(res, 200, { ok: false, item: 'secure-secret-send', result: { status: 'waiting' } });
   send(res, 200, { ok: true, item: 'secure-secret-send', result: { status: 'ready', ...JSON.parse(raw) } });
 }
+const CTA = (lead) => `<div class="cta" id="cta"${lead === 'hidden' ? ' hidden' : ''}><p><strong>Need to share a password or API key yourself?</strong> Do it the same way: a link that opens once, encrypted in your browser.</p>
+<p><a class="btn" href="/send">Send a secret</a> <a class="btn sec" href="/receive">Ask for a secret</a></p>
+<p class="small">Opening a link is always free. Creating one costs ${PRICE.create} USD-TDN, paid by your AI on <a href="https://qatom.ai">Qatom</a>; any AI app connected to Qatom can do it.</p></div>`;
 function viewerPage(res) {
   send(res, 200, page('Secret', `<h1>Someone sent you a secret</h1><p>It is end-to-end encrypted. Your browser will download the encrypted copy and decrypt it here with the key in this link. It can be opened once; after that it is gone.</p>
 <button id="go" type="button">Reveal the secret</button><p id="st" role="status"></p><textarea id="out" hidden readonly spellcheck="false" aria-label="Secret"></textarea>
 <div id="acts" hidden><button id="copy" type="button">Copy to clipboard</button> <button id="hide" type="button" class="sec">Clear from screen</button></div>
-<p class="small">How this works and what we can and cannot see: <a href="/security">security</a>.</p><script>${VIEWER_JS}</script>`), 'text/html; charset=utf-8',
+${CTA('hidden')}<p class="small">How this works and what we can and cannot see: <a href="/security">security</a>.</p><script>${VIEWER_JS}</script>`), 'text/html; charset=utf-8',
   { 'content-security-policy': `default-src 'none'; script-src ${cspHash(VIEWER_JS)}; connect-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'` });
 }
 async function e2eReveal(req, res, id) {
