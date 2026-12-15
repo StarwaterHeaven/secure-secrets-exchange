@@ -212,14 +212,17 @@ async function encrypt(){var t=$('sec').value;if(!t.trim()){$('st').textContent=
   $('sec').value='';$('sec').hidden=true;document.querySelector('label[for=sec]').hidden=true;t=null;
   $('st').innerHTML='Encrypted. Only the ciphertext ('+S.payload.length+' characters) goes to the AI, which buys the link on Qatom (0.03 USD-TDN, you approve it). Waiting for the link...';
   var msg='Buy "Secure Secrets Exchange: create" (Qatom catalog item 199) with agent_checkout on the Qatom master MCP, arguments {"payload": "'+S.payload+'", "ttl_hours": '+S.ttl+'}. When it is delivered, call sse_link_ready with ref "'+S.ref+'" and the share_url_base, receipt_url and expires_at from the receipt. The secret and its key stay in my card; do not ask me for them.';
-  request('ui/message',{role:'user',content:[{type:'text',text:msg}]}).catch(function(){
-    $('out').innerHTML='<div class="mut">Your chat app did not take the message automatically. Copy this and send it in the chat (it holds only ciphertext):</div><div class="box" id="m"></div><button class="sec" id="cm">Copy message</button>';
-    $('m').textContent=msg;$('cm').onclick=function(){copyText(msg,$('cm'),$('m'))};size()});
+  function manual(why){if(S.linked||$('m'))return;
+    $('out').innerHTML='<div class="mut">'+why+' Copy this and send it in the chat (it holds only ciphertext, never the key):</div><div class="box" id="m"></div><button class="sec" id="cm">Copy message</button>';
+    $('m').textContent=msg;$('cm').onclick=function(){copyText(msg,$('cm'),$('m'))};size()}
+  request('ui/message',{role:'user',content:[{type:'text',text:msg}]}).catch(function(){manual('Your chat app did not take the message automatically.')});
+  // Some hosts accept ui/message but never show it to the AI: offer the manual path if no link arrives soon.
+  setTimeout(function(){manual('No link yet: your chat app may not have passed the message to the AI.')},15000);
   size();poll(0)}
 function poll(n){if(n>200){$('st').textContent='Still waiting. When the AI has bought the link, ask it to call sse_link_ready.';size();return}
   request('tools/call',{name:'sse_get_link',arguments:{ref:S.ref}}).then(function(r){var d=r&&r.structuredContent;
     if(d&&d.ok&&d.share_url_base)return showLink(d);setTimeout(function(){poll(n+1)},3000)}).catch(function(){setTimeout(function(){poll(n+1)},5000)})}
-function showLink(d){var link=d.share_url_base+'#'+S.key;S.key=null;
+function showLink(d){S.linked=true;var link=d.share_url_base+'#'+S.key;S.key=null;
   $('st').innerHTML='Link ready'+(d.expires_at?', expires '+esc(new Date(d.expires_at).toLocaleString()):'')+'. It opens once.';
   $('out').innerHTML='<div class="box" id="lk"></div><div class="row"><button id="cl">Copy link</button></div><div class="mut" style="margin-top:6px">Send it to the one person or agent it is for. The AI saw only the part before #.</div>';
   $('lk').textContent=link;$('cl').onclick=function(){copyText(link,$('cl'),$('lk'))};
