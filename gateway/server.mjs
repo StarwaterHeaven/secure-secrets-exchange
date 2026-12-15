@@ -616,7 +616,7 @@ Every answer has ok, item, answer_type, as_of, inputs (secrets are never echoed)
 
 For a person whose AI is connected to Qatom but cannot show in-chat apps: send them to ${PUBLIC_ORIGIN}/send. They type the secret there; their browser encrypts it (sse-e2e-v1) and keeps the key. The page shows a message for you with the ciphertext and a ref. Buy create with {"payload": <ciphertext>, "ttl_hours": <n>, "ref": <ref>} exactly as given. The page then picks up the link base from this service by itself (GET /api/send/<ref>, kept 2 hours, no key) and shows the person the full link with the key added. You never see the secret or the key, and you need no second connector.
 
-## Browser receive page (end-to-end, no MCP app needed)
+## Browser request page (end-to-end, no MCP app needed)
 
 ${PUBLIC_ORIGIN}/receive: the person says what they need; their browser makes a key and gives them a message for you. Buy request with {"label", "ttl_hours", "ref"} as given. With a ref, your answer has no request_url or handle: the page picks them up once (GET /api/receive/<ref>, 2 hours), shows the person a link to forward (request_url + #key, so the sender's browser encrypts) and a private collect link (${PUBLIC_ORIGIN}/collect#<handle>.<key>) that decrypts the secret in their browser.
 
@@ -730,7 +730,7 @@ function sendPage(res) {
 }
 function receivePage(res, mode) {
   const collect = mode === 'collect';
-  send(res, 200, page(collect ? 'Collect a secret' : 'Receive a secret', `<h1>${collect ? 'Collect your secret' : 'Receive a secret'}</h1>
+  send(res, 200, page(collect ? 'Collect a secret' : 'Request a secret', `<h1>${collect ? 'Collect your secret' : 'Request a secret'}</h1>
 ${collect ? '<p>This page checks for the secret you requested and decrypts it here, in your browser. It can be shown once.</p>' : `<p>Ask someone for a password, API key or token without it passing through chats or email. Your browser makes the key and keeps it: not us, not your AI.</p>
 <ol class="steps"><li id="s1" class="on">Say what you need</li><li id="s2">Give your AI one message</li><li id="s3">Send the link, then collect</li></ol>
 <form id="f"><label for="lbl">1. What are you asking for? (the sender sees this)</label><input id="lbl" maxlength="80" placeholder="e.g. Staging database password">
@@ -758,7 +758,7 @@ async function receivePickup(req, res, ref) {
 function homePage(res) {
   send(res, 200, page('One-time secret links', `<h1>Share secrets safely, once</h1><p>Passwords, API keys and tokens, sent as a link that opens once and then deletes itself. Recipients need only a browser: no account, no payment.</p>
 <p><a class="btn" href="/send">Send a secret</a></p><p class="small">Send: you type it here, your AI buys the link, and you get a one-time link to pass on.</p>
-<p><a class="btn" href="/receive">Receive a secret</a></p><p class="small">Receive: you get a link to forward to the person who has the secret. They paste it in; you collect it in your browser.</p>
+<p><a class="btn" href="/receive">Request a secret</a></p><p class="small">Request: you get a link to forward to the person who has the secret. They paste it in; you collect it in your browser.</p>
 <p class="small">Each link costs ${PRICE.create} USD-TDN, paid by your AI on <a href="https://qatom.ai">Qatom</a>. Opening one is free. <a href="/security">Security</a> · <a href="/llms.txt">For AI agents</a></p>`), 'text/html; charset=utf-8',
   { 'content-security-policy': `default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'` });
 }
@@ -769,7 +769,7 @@ async function sendPickup(req, res, ref) {
   send(res, 200, { ok: true, item: 'secure-secret-send', result: { status: 'ready', ...JSON.parse(raw) } });
 }
 const CTA = (lead) => `<div class="cta" id="cta"${lead === 'hidden' ? ' hidden' : ''}><p><strong>Need to share a password or API key yourself?</strong> Do it the same way: a link that opens once, encrypted in your browser.</p>
-<p><a class="btn" href="/send">Send a secret</a> <a class="btn sec" href="/receive">Ask for a secret</a></p>
+<p><a class="btn" href="/send">Send a secret</a> <a class="btn sec" href="/receive">Request a secret</a></p>
 <p class="small">Opening a link is always free. Creating one costs ${PRICE.create} USD-TDN, paid by your AI on <a href="https://qatom.ai">Qatom</a>; any AI app connected to Qatom can do it.</p></div>`;
 function viewerPage(res) {
   send(res, 200, page('Secret', `<h1>Someone sent you a secret</h1><p>It is end-to-end encrypted. Your browser will download the encrypted copy and decrypt it here with the key in this link. It can be opened once; after that it is gone.</p>
